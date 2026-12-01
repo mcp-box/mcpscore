@@ -669,16 +669,17 @@ def rpc_error(exc: Exception) -> dict[str, Any]:
         return {"outcome": "transport", "exception": "UnreadAnswer"}
     code = getattr(exc, "code", None)
     status = getattr(exc, "http_status", None)
+    with_status = {"http_status": status} if isinstance(status, int) else {}
+    if isinstance(status, int) and status in THROTTLED_STATUSES:
+        return {"outcome": "throttled", "http_status": status}
+    # A refusal naming a missing credential never reached the method, like a 401, at whatever status it came.
+    if (isinstance(status, int) and status in GATED_STATUSES) or (
+        isinstance(exc, MCPError) and is_credential_challenge(exc.error.model_dump())
+    ):
+        return {"outcome": "gated", **with_status}
     if isinstance(status, int):
         # The server answered over HTTP, so no JSON-RPC code in its body can mean "no answer".
-        if status in GATED_STATUSES:
-            return {"outcome": "gated", "http_status": status}
-        if status in THROTTLED_STATUSES:
-            return {"outcome": "throttled", "http_status": status}
         return {"outcome": "rpc_error", "error_code": code, "http_status": status}
-    if isinstance(exc, MCPError) and is_credential_challenge(exc.error.model_dump()):
-        # A refusal naming a missing credential never reached the method, like a 401.
-        return {"outcome": "gated"}
     if isinstance(exc, TimeoutError) or is_sdk_timeout(exc):
         return {"outcome": "timeout"}
     if code == CONNECTION_CLOSED:

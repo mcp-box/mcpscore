@@ -346,3 +346,23 @@ async def test_the_sdks_own_request_timeout_is_still_a_timeout() -> None:
 def test_a_credential_refusal_with_32001_is_gated() -> None:
     error = MCPError(REQUEST_TIMEOUT, "X-API-Key header is required.")
     assert rpc_error(error) == {"outcome": "gated"}
+
+
+async def test_a_refused_listing_that_mimics_the_sdks_timeout_keeps_its_status() -> None:
+    client = await _connected(_rpc_error(422, REQUEST_TIMEOUT, "Request 'tools/list' timed out"))
+    try:
+        assert await client.list_tools() is None
+    finally:
+        await client.cleanup()
+    assert client.listing_errors["tools"] == {
+        "outcome": "rpc_error",
+        "page_index": 0,
+        "error_code": REQUEST_TIMEOUT,
+        "http_status": 422,
+    }
+
+
+@pytest.mark.parametrize(("status", "outcome"), [(422, "gated"), (429, "throttled")])
+def test_a_credential_refusal_is_gated_at_any_status_but_a_throttle(status: int, outcome: str) -> None:
+    error = HTTPRefusedCallError(MCPError(REQUEST_TIMEOUT, "X-API-Key header is required."), status)
+    assert rpc_error(error) == {"outcome": outcome, "http_status": status}

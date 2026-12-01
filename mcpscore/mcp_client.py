@@ -1693,7 +1693,11 @@ class MCPClient:
                         SESSION_READ_LIMIT,
                         page_number,
                     )
-                elif isinstance(exc, ValidationError):
+                    return None if page_number == 0 else items
+                if isinstance(exc, MCPError):
+                    # Before the timeout check: an answer that came with an HTTP status was never a timeout.
+                    exc = self._with_http_status(exc, _LISTING_METHODS[listing_name], None)
+                if isinstance(exc, ValidationError):
                     error.update(validation_diagnostics(exc))
                     logger.warning("Invalid %s catalog response; see collection diagnostics", listing_name)
                 elif isinstance(exc, TimeoutError):
@@ -1717,9 +1721,8 @@ class MCPClient:
                     )
                 else:
                     if isinstance(exc, MCPError):
-                        answer = self._with_http_status(exc, _LISTING_METHODS[listing_name], None)
                         error.update(outcome="rpc_error", error_code=exc.code)
-                        status = getattr(answer, "http_status", None)
+                        status = getattr(exc, "http_status", None)
                         if isinstance(status, int):
                             error["http_status"] = status
                     logger.warning("Could not collect %s catalog; see collection diagnostics", listing_name)
