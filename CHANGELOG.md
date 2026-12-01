@@ -7,17 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.34.1] - 2026-11-20
+
+A rate limiter in front of a server no longer decides its checks. Servers
+that answered some audit requests with 408, 429 or 503 used to fail checks
+they would pass, and occasionally pass checks they would fail; those checks
+are now skipped as "could not verify". Scores of servers that were not
+throttled do not move.
+
 ### Fixed
 
 - A rate limiter no longer decides check results. When a probe request is
   answered with 408, 429 or 503, often plain text from a limiter in front of
   the MCP handler, the probe is now "could not verify" and its checks are
   skipped. This includes the invalid-cursor checks that run over a legacy
-  session, where a 429 used to read as JSON-RPC error -32603. Before, such an answer failed checks that expect an answer (the
+  session, where a 429 used to read as JSON-RPC error -32603. Before, such
+  an answer failed checks that expect an answer (the
   invalid-cursor, unknown-method and header checks among them) and passed
   checks that expect a rejection, such as invalid-request and notification
   handling. Other 5xx answers are still judged: a 500 on bad input can be a
   real server bug. Skill checks now also treat a 408 as throttled.
+
+### Changed
+
+- Dependencies refreshed: pydantic 2.14.4 (pydantic-core 2.50.5). The `mcp`
+  pin stays at 2.3.0, the latest release.
 
 ## [1.34.0] - 2026-11-18
 
@@ -2723,7 +2737,8 @@ declared is graded.
 - Transport rule: SSE transport support detection.
 - Tools rules: unique names and valid name format checks.
 
-[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.34.0...HEAD
+[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.34.1...HEAD
+[1.34.1]: https://github.com/mcp-box/mcpscore/compare/v1.34.0...v1.34.1
 [1.34.0]: https://github.com/mcp-box/mcpscore/compare/v1.33.0...v1.34.0
 [1.33.0]: https://github.com/mcp-box/mcpscore/compare/v1.32.0...v1.33.0
 [1.32.0]: https://github.com/mcp-box/mcpscore/compare/v1.31.2...v1.32.0
