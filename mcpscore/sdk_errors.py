@@ -7,8 +7,15 @@ import re
 from mcp.shared.exceptions import MCPError
 from mcp_types import REQUEST_TIMEOUT
 
-_SDK_TIMEOUT_MESSAGE = re.compile(r"Request .+ timed out|Timed out after \S+s waiting for .+", re.DOTALL)
-"""The messages the SDK's JSON-RPC and in-process dispatchers raise when a request's deadline passes."""
+_METHOD = r"""(?:'[^'\n]*'|"[^"\n]*")"""
+_SDK_TIMEOUT_MESSAGE = re.compile(
+    rf"Request {_METHOD} timed out|Timed out after (?:\d+(?:\.\d+)?|None)s waiting for {_METHOD}"
+)
+"""The messages the SDK's JSON-RPC and in-process dispatchers raise when a request's deadline passes.
+
+The method is quoted as Python's ``repr`` writes it, so server prose such as "Request to upstream timed out"
+never matches.
+"""
 
 
 def is_sdk_timeout(exc: BaseException) -> bool:
