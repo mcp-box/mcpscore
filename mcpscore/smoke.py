@@ -39,10 +39,11 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from mcp.shared.exceptions import MCPError
-from mcp_types import CONNECTION_CLOSED, INTERNAL_ERROR as ERROR_INTERNAL, REQUEST_TIMEOUT, CallToolResult
+from mcp_types import CONNECTION_CLOSED, INTERNAL_ERROR as ERROR_INTERNAL, CallToolResult
 
 from .diagnostics import quoted_preview
 from .probes import ERROR_INVALID_PARAMS
+from .sdk_errors import is_sdk_timeout
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -453,14 +454,14 @@ async def _check_structured_content(session: ClientSession, tool: Tool, skip_rea
         first_line = str(exc).partition("\n")[0]
         return result(SmokeVerdict.FAIL, f"declared outputSchema is not honored: {first_line}", called=True)
     except MCPError as exc:
-        answered = exc.code not in (REQUEST_TIMEOUT, CONNECTION_CLOSED)
+        answered = not is_sdk_timeout(exc) and exc.code != CONNECTION_CLOSED
         message = (
             f"tools/call answered JSON-RPC error {exc.code} — the schema could not be exercised "
             "(the server may have rejected the synthesized arguments)"
             if answered
             else (
                 f"tools/call did not answer within {SMOKE_CALL_TIMEOUT_S:.0f}s — the schema could not be exercised"
-                if exc.code == REQUEST_TIMEOUT
+                if is_sdk_timeout(exc)
                 else "connection closed during tools/call — the schema could not be exercised"
             )
         )
@@ -509,8 +510,8 @@ async def _check_invalid_arguments(session: ClientSession, tool: Tool, skip_reas
         )
         observed["called"] = True
     except MCPError as exc:
-        observed["called"] = exc.code not in (REQUEST_TIMEOUT, CONNECTION_CLOSED)
-        if exc.code == REQUEST_TIMEOUT:
+        observed["called"] = not is_sdk_timeout(exc) and exc.code != CONNECTION_CLOSED
+        if is_sdk_timeout(exc):
             return result(
                 SmokeVerdict.FAIL,
                 f"no answer within {SMOKE_CALL_TIMEOUT_S:.0f}s of a schema-invalid call — a hang, not a rejection",
@@ -590,7 +591,7 @@ async def _check_unknown_tool(session: ClientSession, unknown_name: str) -> Smok
         # The spec's -32602 for an unknown tool is an example, not a mandate: any
         # JSON-RPC error is a rejection. The failures are the non-rejections: a hang, a
         # dead transport (CONNECTION_CLOSED) and an internal error.
-        if exc.code == REQUEST_TIMEOUT:
+        if is_sdk_timeout(exc):
             return result(
                 SmokeVerdict.FAIL,
                 f"no answer within {SMOKE_CALL_TIMEOUT_S:.0f}s of calling a nonexistent tool — a hang, not a rejection",

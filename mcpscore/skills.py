@@ -25,12 +25,14 @@ from urllib.parse import quote, unquote, urlsplit
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from mcp.shared.exceptions import MCPError
-from mcp_types import CONNECTION_CLOSED, REQUEST_TIMEOUT
+from mcp_types import CONNECTION_CLOSED
 from pydantic import ValidationError
 import yaml
 
+from .credential_challenge import is_credential_challenge
 from .html_text import unescape
 from .report_evidence import report_evidence
+from .sdk_errors import is_sdk_timeout
 from .throttling import THROTTLED_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -660,7 +662,8 @@ def rpc_error(exc: Exception) -> dict[str, Any]:
     """Classify a failed call: a JSON-RPC error, a reply that did not validate, a timeout, or no answer at all.
 
     A call answered with an HTTP error status carries ``http_status``. 401/403 is gated and 408/429/503 throttled, both
-    unobserved whatever the body said; any other status stays the server's answer.
+    unobserved whatever the body said; any other status stays the server's answer. A JSON-RPC error refusing a
+    credential is gated too.
     """
     if isinstance(exc, UnreadAnswerError):
         return {"outcome": "transport", "exception": "UnreadAnswer"}
@@ -673,7 +676,10 @@ def rpc_error(exc: Exception) -> dict[str, Any]:
         if status in THROTTLED_STATUSES:
             return {"outcome": "throttled", "http_status": status}
         return {"outcome": "rpc_error", "error_code": code, "http_status": status}
-    if isinstance(exc, TimeoutError) or code == REQUEST_TIMEOUT:
+    if isinstance(exc, MCPError) and is_credential_challenge(exc.error.model_dump()):
+        # A refusal naming a missing credential never reached the method, like a 401.
+        return {"outcome": "gated"}
+    if isinstance(exc, TimeoutError) or is_sdk_timeout(exc):
         return {"outcome": "timeout"}
     if code == CONNECTION_CLOSED:
         return {"outcome": "transport", "exception": "ConnectionClosed"}

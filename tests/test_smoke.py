@@ -31,6 +31,8 @@ from mcpscore.smoke import (
     synthesize_value,
 )
 
+from .sdk_fakes import sdk_timeout
+
 ERROR_INVALID_PARAMS = -32602
 ERROR_METHOD_NOT_FOUND = -32601
 ERROR_INTERNAL = -32603
@@ -383,7 +385,7 @@ class TestInvalidArgumentsCheck:
         assert "accepted schema-invalid arguments" in check.message
 
     async def test_timeout_fails_as_hang(self) -> None:
-        session = FakeSession({"reader": MCPError(code=REQUEST_TIMEOUT, message="timed out")})
+        session = FakeSession({"reader": sdk_timeout()})
         check = await single_check(session, read_only_tool(), CHECK_INVALID_ARGUMENTS)
         assert check.verdict is SmokeVerdict.FAIL
         assert "hang" in check.message
@@ -496,7 +498,7 @@ class TestUnknownToolCheck:
         assert "crash" in report.checks[0].message
 
     async def test_timeout_fails_as_hang(self) -> None:
-        session = FakeSession(default=MCPError(code=REQUEST_TIMEOUT, message="timed out"))
+        session = FakeSession(default=sdk_timeout())
         report = await run_smoke_checks(session, [], call_all=False, catalog_complete=True)  # type: ignore[arg-type]
         assert report.checks[0].verdict is SmokeVerdict.FAIL
         assert "hang" in report.checks[0].message
@@ -714,7 +716,7 @@ class TestWhatCameBack:
         session = FakeSession(
             {
                 "alpha": MCPError(code=ERROR_INVALID_PARAMS, message="bad"),
-                "gamma": MCPError(code=REQUEST_TIMEOUT, message="timeout"),
+                "gamma": sdk_timeout(),
             },
             default=MCPError(code=ERROR_INVALID_PARAMS, message="Unknown tool"),
         )
@@ -724,10 +726,22 @@ class TestWhatCameBack:
         assert report.to_dict()["coverage"] == {"tools_called": 1, "tools_total": 3}
         assert [name for name, _ in session.calls] == ["alpha", "gamma", UNKNOWN_TOOL_NAME]
 
+    async def test_a_servers_own_32001_is_an_answer(self) -> None:
+        tools = [read_only_tool("alpha", output_schema=OUTPUT_SCHEMA)]
+        session = FakeSession({"alpha": MCPError(code=REQUEST_TIMEOUT, message="Unauthorized")})
+        report = await run_smoke_checks(session, tools, call_all=False, catalog_complete=True)  # type: ignore[arg-type]
+        check = report.checks[0]
+        assert check.details["called"] is True
+        assert "did not answer" not in check.message
+        assert report.tools_called == 1
+
     async def test_timeouts_and_dead_transports_are_not_answers(self) -> None:
         tools = [read_only_tool("alpha", output_schema=OUTPUT_SCHEMA)]
-        for code in (REQUEST_TIMEOUT, ERROR_CONNECTION_CLOSED):
-            session = FakeSession({"alpha": MCPError(code=code, message="gone")})
+        for code, error in (
+            (REQUEST_TIMEOUT, sdk_timeout()),
+            (ERROR_CONNECTION_CLOSED, MCPError(ERROR_CONNECTION_CLOSED, "gone")),
+        ):
+            session = FakeSession({"alpha": error})
             report = await run_smoke_checks(session, tools, call_all=False, catalog_complete=True)  # type: ignore[arg-type]
             check = report.checks[0]
             assert check.check_id == CHECK_STRUCTURED_CONTENT

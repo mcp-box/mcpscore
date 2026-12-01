@@ -1,18 +1,23 @@
 """A call answered with an HTTP error status keeps that status, whether or not the body held a JSON-RPC error."""
 
+from collections.abc import Awaitable, Callable
 import json
 from typing import Any
 from unittest.mock import patch
 
+import anyio
 import httpx2
 from mcp.shared.exceptions import MCPError
-from mcp_types import CONNECTION_CLOSED, REQUEST_TIMEOUT, Tool
+from mcp_types import CONNECTION_CLOSED, REQUEST_TIMEOUT, ServerCapabilities, Tool, ToolsCapability
 import pytest
 
 from mcpscore import mcp_client, probes
 from mcpscore.apps import collect_apps
 from mcpscore.enums import MCPTransportType
 from mcpscore.mcp_client import MCPClient
+from mcpscore.rules.base import AuditData
+from mcpscore.rules.capabilities import CapabilityToolsPresentRule
+from mcpscore.sdk_errors import is_sdk_timeout
 from mcpscore.skills import UNOBSERVED_OUTCOMES, HTTPRefusedCallError, rpc_error
 from mcpscore.tls import async_client
 
@@ -20,10 +25,14 @@ URL = "https://example.com/mcp"
 URI = "ui://server/app.html"
 
 
-def _server(read_response: httpx2.Response) -> httpx2.MockTransport:
+Answer = httpx2.Response | Callable[[dict[str, Any]], Awaitable[httpx2.Response]]
+"""A fixed response for every call, or a function of the call's JSON-RPC body."""
+
+
+def _server(read_response: Answer) -> httpx2.MockTransport:
     """Serve the streamable HTTP handshake, then answer every other request with *read_response*."""
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
         if request.method != "POST":
             return httpx2.Response(405)
         body = json.loads(request.content)
@@ -36,7 +45,7 @@ def _server(read_response: httpx2.Response) -> httpx2.MockTransport:
             return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
         if "id" not in body:
             return httpx2.Response(202)
-        return read_response
+        return read_response if isinstance(read_response, httpx2.Response) else await read_response(body)
 
     return httpx2.MockTransport(handler)
 
@@ -45,7 +54,7 @@ def _rpc_error(status: int, code: int, message: str) -> httpx2.Response:
     return httpx2.Response(status, json={"jsonrpc": "2.0", "id": None, "error": {"code": code, "message": message}})
 
 
-async def _connected(read_response: httpx2.Response) -> MCPClient:
+async def _connected(read_response: Answer) -> MCPClient:
     transport = _server(read_response)
 
     def client_with_transport(**kwargs: Any) -> httpx2.AsyncClient:
@@ -278,3 +287,62 @@ async def test_a_body_that_cannot_be_read_is_skipped() -> None:
     await client._forget_refused_call(request)
     await client._record_refused_call(httpx2.Response(429, request=request))
     assert client._refused_calls == {}
+
+
+@pytest.mark.parametrize("status", [200, 422])
+async def test_a_servers_own_32001_is_its_answer_not_a_timeout(status: int) -> None:
+    async def refuse(body: dict[str, Any]) -> httpx2.Response:
+        error = {"code": REQUEST_TIMEOUT, "message": "Discovery failed", "data": {"code": "invalid_profile_url"}}
+        return httpx2.Response(status, json={"jsonrpc": "2.0", "id": body["id"], "error": error})
+
+    client = await _connected(refuse)
+    try:
+        assert await client.list_tools() is None
+        with pytest.raises(MCPError) as caught:
+            await client.request_raw("skills/list", {})
+    finally:
+        await client.cleanup()
+    expected_status = {} if status == 200 else {"http_status": status}
+    assert client.listing_errors["tools"] == {
+        "outcome": "rpc_error",
+        "page_index": 0,
+        "error_code": REQUEST_TIMEOUT,
+        **expected_status,
+    }
+    assert rpc_error(caught.value) == {"outcome": "rpc_error", "error_code": REQUEST_TIMEOUT, **expected_status}
+    result = CapabilityToolsPresentRule().check(
+        AuditData(
+            capabilities=ServerCapabilities(tools=ToolsCapability()),
+            listings_attempted={"tools"},
+            listing_errors=client.listing_errors,
+        )
+    )
+    assert not result.passed
+    assert "timed out" not in result.message
+    assert result.message.startswith("❌ tools/list returned JSON-RPC error -32001")
+    assert (f"with HTTP {status}" in result.message) is (status != 200)
+
+
+async def test_the_sdks_own_request_timeout_is_still_a_timeout() -> None:
+    async def never_answer(body: dict[str, Any]) -> httpx2.Response:
+        await anyio.sleep(30)
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"tools": []}})
+
+    client = await _connected(never_answer)
+    assert client.session is not None
+    try:
+        with pytest.raises(MCPError) as caught:
+            await client.session.send_request(
+                mcp_client.RawRequest(method="tools/list", params={}),
+                mcp_client.RawResult,
+                request_read_timeout_seconds=0.1,
+            )
+    finally:
+        await client.cleanup()
+    assert is_sdk_timeout(caught.value)
+    assert rpc_error(caught.value) == {"outcome": "timeout"}
+
+
+def test_a_credential_refusal_with_32001_is_gated() -> None:
+    error = MCPError(REQUEST_TIMEOUT, "X-API-Key header is required.")
+    assert rpc_error(error) == {"outcome": "gated"}

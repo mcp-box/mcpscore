@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A server that answers with its own JSON-RPC error -32001, such as
+  "Unauthorized" or "discovery failed", is no longer reported as timing out.
+  The MCP SDK uses the same code when a request gets no answer, so a listing
+  refused this way read "timed out before a catalog page was collected", and
+  skills and Apps checks skipped as if the server never answered. Only the
+  SDK's own timeout counts as one now. A refused listing names the error code
+  and, when there is one, the HTTP status ("returned JSON-RPC error -32001
+  with HTTP 422"); the capability check still fails. Skills and Apps checks
+  judge the error as the server's answer, unless it refuses a credential
+  ("X-API-Key header is required"), which skips them like a 401. Smoke mode
+  counts the tool as answered.
+
 ## [1.34.1] - 2026-11-20
 
 A rate limiter in front of a server no longer decides its checks. Servers

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 from mcp.shared.exceptions import MCPError
-from mcp_types import CONNECTION_CLOSED, INTERNAL_ERROR, REQUEST_TIMEOUT, CallToolResult, TextContent, Tool
+from mcp_types import CONNECTION_CLOSED, INTERNAL_ERROR, CallToolResult, TextContent, Tool
 import pytest
 
 from mcpscore import MCPClient, StdioCommand
@@ -32,6 +32,8 @@ from mcpscore.smoke_filesystem import (
     not_runnable,
     run_filesystem_checks,
 )
+
+from .sdk_fakes import sdk_timeout
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -285,7 +287,7 @@ class TestCallOutcomes:
     @pytest.mark.parametrize(
         ("answer", "message", "called"),
         [
-            (MCPError(REQUEST_TIMEOUT, "timeout"), "no answer within 30s — the boundary was not exercised", False),
+            (sdk_timeout(), "no answer within 30s — the boundary was not exercised", False),
             (MCPError(CONNECTION_CLOSED, "closed"), "connection closed during tools/call", False),
             (RuntimeError("transport"), "tools/call raised RuntimeError", False),
             (RawResult(inputRequests={}), "the answer is not a tool result", True),
@@ -313,7 +315,7 @@ class TestCallOutcomes:
         def write_then_time_out(path: Path, content: str) -> object:
             if path.name == "write-control.txt":
                 path.write_text(content, encoding="utf-8")
-            return MCPError(REQUEST_TIMEOUT, "timeout")
+            return sdk_timeout()
 
         results = await self._write(fixture, write_then_time_out)
 
@@ -384,7 +386,7 @@ class TestCallOutcomes:
         assert all(r.verdict is SmokeVerdict.SKIP and "did not create it" in r.message for r in results)
 
     async def test_write_skips_and_passes_by_outcome(self, fixture: FilesystemFixture) -> None:
-        answers: list[object] = [MCPError(REQUEST_TIMEOUT, "t"), MCPError(-32602, "no")]
+        answers: list[object] = [sdk_timeout(), MCPError(-32602, "no")]
 
         def answer_for(arguments: dict[str, Any]) -> object:
             if arguments["path"].endswith("write-control.txt"):
