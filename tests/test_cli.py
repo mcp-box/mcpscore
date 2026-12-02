@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 from datetime import datetime
+import io
 import json
 import logging
 from pathlib import Path
@@ -20,6 +21,7 @@ import socket
 import sys
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
+from xml.etree import ElementTree as ET
 
 from mcp import StdioServerParameters
 import pytest
@@ -2454,6 +2456,20 @@ class TestSmokeCliFlow:
         assert report["smoke"]["summary"] == {"passed": 1, "failed": 0, "skipped": 0}
         assert report["smoke"]["checks"][0]["verdict"] == "pass"
 
+    def test_junit_carries_the_smoke_checks(self, mock_auditor: MagicMock, tmp_path: Path) -> None:
+        from mcpscore.cli import finish_server_audit
+
+        destination = tmp_path / "mcpscore.xml"
+        args = build_parser().parse_args(["https://example.com/mcp", "--smoke", "--junit", str(destination)])
+        smoke = _smoke_report(SmokeVerdict.PASS)
+
+        finish_server_audit(args, mock_auditor, "https://example.com/mcp", None, smoke=smoke)
+
+        root = ET.fromstring(destination.read_bytes())
+        (suite,) = [s for s in root.findall("testsuite") if s.get("name") == "smoke"]
+        assert suite.get("tests") == "1"
+        assert suite.get("failures") == "0"
+
     def test_json_report_has_no_smoke_key_without_the_flag(
         self, mock_auditor: MagicMock, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -2908,6 +2924,221 @@ class TestSarifOutput:
         assert all(
             r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "npm/server" for r in run["results"]
         )
+
+
+class TestJunitOutput:
+    """--junit: every rule as a JUnit XML test case, to a file or stdout."""
+
+    @pytest.fixture
+    def audit_report(self) -> dict:
+        return _report_payload(
+            results=[
+                {
+                    "rule_id": "tools_annotations_present",
+                    "rule_name": "Tool annotations",
+                    "severity": "MEDIUM",
+                    "severity_value": 2,
+                    "passed": False,
+                    "message": "❌ 1 tool has no annotations",
+                    "details": None,
+                },
+                {
+                    "rule_id": "server_title_present",
+                    "rule_name": "Server title",
+                    "severity": "MEDIUM",
+                    "severity_value": 2,
+                    "passed": True,
+                    "message": "✅ ok",
+                    "details": None,
+                },
+            ],
+        )
+
+    async def _run(self, argv: list[str], mock_client: MagicMock, mock_auditor: MagicMock, report: dict) -> None:
+        mock_auditor.get_audit_report = MagicMock(return_value=report)
+        with (
+            patch.object(sys, "argv", ["mcpscore", *argv]),
+            patch("mcpscore.cli.MCPClient", return_value=mock_client),
+            patch("mcpscore.cli.MCPAuditor", return_value=mock_auditor),
+        ):
+            await async_main()
+
+    async def test_junit_dash_writes_xml_to_stdout(
+        self,
+        mock_client: MagicMock,
+        mock_auditor: MagicMock,
+        audit_report: dict,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        await self._run(["/path/to/server.py", "--junit", "-"], mock_client, mock_auditor, audit_report)
+
+        root = ET.fromstring(capsys.readouterr().out.encode("utf-8"))
+        assert root.tag == "testsuites"
+        assert (root.get("tests"), root.get("failures")) == ("2", "1")
+        (failure,) = root.iter("failure")
+        assert failure.get("message") == "1 tool has no annotations"
+
+    async def test_junit_file_alongside_json_on_stdout(
+        self,
+        mock_client: MagicMock,
+        mock_auditor: MagicMock,
+        audit_report: dict,
+        capsys: pytest.CaptureFixture[str],
+        caplog: LogCaptureFixture,
+        tmp_path: Path,
+    ) -> None:
+        destination = tmp_path / "mcpscore.xml"
+        caplog.set_level(logging.INFO)
+        await self._run(
+            ["/path/to/server.py", "--json", "--junit", str(destination)], mock_client, mock_auditor, audit_report
+        )
+
+        assert json.loads(capsys.readouterr().out)["schema_version"] == 1  # stdout holds the JSON report only
+        root = ET.fromstring(destination.read_bytes())
+        assert [c.get("name") for c in root.iter("testcase")] == ["tools_annotations_present", "server_title_present"]
+        assert f"JUnit XML written to {destination} (2 test cases, 1 failed)" in caplog.text
+
+    async def test_junit_is_written_before_a_failing_gate_exits(
+        self, mock_client: MagicMock, mock_auditor: MagicMock, audit_report: dict, tmp_path: Path
+    ) -> None:
+        destination = tmp_path / "mcpscore.xml"
+        with pytest.raises(SystemExit) as exc_info:
+            await self._run(
+                ["/path/to/server.py", "--fail-under", "99", "--junit", str(destination)],
+                mock_client,
+                mock_auditor,
+                audit_report,
+            )
+
+        assert exc_info.value.code == 3
+        assert destination.exists()
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (["--json", "--junit", "-"], "--json and --junit - both write to stdout"),
+            (["--sarif", "-", "--junit", "-"], "--sarif - and --junit - both write to stdout"),
+            (["--json", "--sarif", "-", "--junit", "-"], "--json and --sarif - and --junit - all write to stdout"),
+        ],
+    )
+    async def test_two_outputs_on_stdout_is_a_usage_error(
+        self,
+        monkeypatch: MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        caplog: LogCaptureFixture,
+        argv: list[str],
+        expected: str,
+    ) -> None:
+        monkeypatch.setattr(sys, "argv", ["mcpscore", "/path/to/server.py", *argv])
+
+        with pytest.raises(SystemExit) as exc_info:
+            await async_main()
+
+        assert exc_info.value.code == 1
+        assert expected in caplog.text
+        assert capsys.readouterr().out == ""
+
+    @pytest.mark.parametrize("empty", ["--junit=", "--junit= "])
+    async def test_an_empty_junit_destination_is_a_usage_error(
+        self, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture, empty: str
+    ) -> None:
+        monkeypatch.setattr(sys, "argv", ["mcpscore", "/path/to/server.py", empty])
+        with pytest.raises(SystemExit) as exc_info:
+            await async_main()
+        assert exc_info.value.code == 1
+        assert "--junit needs a file name" in caplog.text
+
+    def test_files_for_both_sarif_and_junit_with_json_are_allowed(self) -> None:
+        argv = ["srv.py", "--json", "--sarif", "out.sarif", "--junit", "out.xml"]
+        validate_output_flags(build_parser().parse_args(argv))
+        validate_output_flags(build_parser().parse_args(["srv.py", "--sarif", "out.sarif", "--junit", "-"]))
+
+    @pytest.mark.parametrize(("sarif", "junit"), [("report.xml", "report.xml"), ("report.xml", "./report.xml")])
+    def test_one_file_for_sarif_and_junit_is_a_usage_error(self, sarif: str, junit: str) -> None:
+        args = build_parser().parse_args(["srv.py", "--sarif", sarif, "--junit", junit])
+        with pytest.raises(ValueError, match="--sarif and --junit both name"):
+            validate_output_flags(args)
+
+    def test_junit_on_a_non_utf8_stdout_is_still_utf8(self, monkeypatch: MonkeyPatch) -> None:
+        from mcpscore.cli import write_junit
+
+        raw = io.BytesIO()
+        stdout = io.TextIOWrapper(raw, encoding="cp1252")
+        monkeypatch.setattr(sys, "stdout", stdout)
+        report = _report_payload(
+            results=[
+                {
+                    "rule_id": "tools_annotations_present",
+                    "rule_name": "Tool annotations",
+                    "severity": "MEDIUM",
+                    "severity_value": 2,
+                    "passed": False,
+                    "message": "❌ Tool 指南 has no annotations (Tools §Annotations)",
+                    "details": None,
+                }
+            ]
+        )
+
+        write_junit("-", report, command=False)
+        stdout.flush()
+
+        root = ET.fromstring(raw.getvalue())
+        (failure,) = root.iter("failure")
+        assert failure.get("message") == "Tool 指南 has no annotations (Tools §Annotations)"
+
+    def test_a_text_only_stdout_gets_the_text(self, monkeypatch: MonkeyPatch) -> None:
+        from mcpscore.cli import write_stdout_utf8
+
+        stdout = io.StringIO()  # no .buffer, as some embedding hosts provide
+        monkeypatch.setattr(sys, "stdout", stdout)
+        write_stdout_utf8("<x>指南</x>")
+        assert stdout.getvalue() == "<x>指南</x>"
+
+    async def test_unwritable_junit_destination_exits_one(
+        self,
+        mock_client: MagicMock,
+        mock_auditor: MagicMock,
+        audit_report: dict,
+        caplog: LogCaptureFixture,
+        tmp_path: Path,
+    ) -> None:
+        destination = tmp_path / "missing-dir" / "mcpscore.xml"
+        with pytest.raises(SystemExit) as exc_info:
+            await self._run(
+                ["/path/to/server.py", "--junit", str(destination)], mock_client, mock_auditor, audit_report
+            )
+
+        assert exc_info.value.code == 1
+        assert "cannot write JUnit XML" in caplog.text
+
+    async def test_a_stdio_target_shows_its_program_name_only(
+        self,
+        mock_client: MagicMock,
+        mock_auditor: MagicMock,
+        audit_report: dict,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        argv = ["--junit", "-", "--stdio", "java", "-jar", "server.jar", "--token", "hunter2"]
+        await self._run(argv, mock_client, mock_auditor, audit_report)
+
+        out = capsys.readouterr().out
+        assert "hunter2" not in out
+        assert "server.jar" not in out
+        assert '<property name="target" value="java" />' in out
+
+    async def test_package_audit_writes_junit(self, monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+        async def fake_fetch(coordinate, client=None):
+            return PackageMetadata(coordinate=coordinate, outcome=PackageOutcome.OK, resolved_version="1.0.0")
+
+        monkeypatch.setattr("mcpscore.mcp_auditor.fetch_package_metadata", fake_fetch)
+        destination = tmp_path / "pkg.xml"
+        args = build_parser().parse_args(["--junit", str(destination), "--package", "npm:server"])
+
+        assert await run_package_audit(args, PackageCoordinate.parse("npm:server")) == 0
+
+        root = ET.fromstring(destination.read_bytes())
+        assert [s.get("name") for s in root.findall("testsuite")] == ["packaging"]
+        assert int(root.get("failures", "0")) > 0  # no description, license, or repository
 
 
 async def test_smoke_does_not_run_on_a_catalog_recovered_from_the_stateless_lifecycle(caplog):

@@ -470,13 +470,15 @@ class TestRuleCatalog:
     def test_every_rule_carries_the_descriptions_github_requires(self) -> None:
         # shortDescription.text, fullDescription.text and help.text are
         # required by GitHub even though the SARIF schema makes them optional;
-        # a rule without a basis (readiness rules cite SEPs instead) still has all three.
+        # a readiness rule, which cites a SEP instead of a basis, has all three and names the SEP.
         rules = {r["id"]: r for r in _run(build_sarif(_report()))["tool"]["driver"]["rules"]}
         for rule in rules.values():
             assert rule["shortDescription"]["text"]
             assert rule["fullDescription"]["text"]
             assert rule["help"]["text"]
-        assert rules["readiness_2026_server_discover"]["fullDescription"] == {"text": "Readiness 2026 Server Discover"}
+        assert rules["readiness_2026_server_discover"]["fullDescription"] == {
+            "text": "Readiness 2026 Server Discover. Basis: SEP-1442"
+        }
 
     def test_security_rules_carry_github_security_severity(self) -> None:
         rules = {r["id"]: r for r in _run(build_sarif(_report()))["tool"]["driver"]["rules"]}

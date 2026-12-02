@@ -48,6 +48,7 @@ extra processes stay silent.
 |---|---|---|
 | `--json` | off | Writes the full report as one JSON document to stdout. Logs stay on stderr. Fields are in the [stability contract](/stability#report-schema). |
 | `--sarif FILE` | off | Writes the failed rules as SARIF 2.1.0 to `FILE`, or to stdout with `-`. See [SARIF for GitHub code scanning](#sarif-for-github-code-scanning). |
+| `--junit FILE` | off | Writes every rule as a JUnit XML test case to `FILE`, or to stdout with `-`. See [JUnit XML for CI test reports](#junit-xml-for-ci-test-reports). |
 | `-v`, `--verbose` | off | Also logs every HTTP request, each failed probe, and the traceback behind a connection error. Everything goes to stderr, so `--json` output is unchanged. |
 | `--version` | | Prints `mcpscore <version>` to stdout and exits `0`. Safe to parse. |
 
@@ -95,7 +96,7 @@ Other headers are sent and make no such claim.
 | Code | Meaning | In CI |
 |---|---|---|
 | `0` | The audit completed and every gate that was set passed | Green |
-| `1` | The audit never ran: a usage error, an unwritable `--sarif` file, or a failed `--oauth` sign-in | Fix the invocation |
+| `1` | The audit never ran: a usage error, an unwritable `--sarif` or `--junit` file, or a failed `--oauth` sign-in | Fix the invocation |
 | `2` | Could not connect to the server, or could not read the package registry | Fix the target or the network |
 | `3` | The audit completed but `--fail-under`, `--fail-under-readiness`, or a `[gate]` was not met | The server needs work |
 | `4` | The audit completed but a `--smoke` check failed. When a threshold gate also fails, `3` wins | The tools are broken |
@@ -188,6 +189,71 @@ SARIF written to mcpscore.sarif (15 findings)
 A SARIF file is read by everyone who can see the repository's alerts. Keep
 credentials in `--token`, `--header`, or `--env NAME`, never in a URL path or
 a program name.
+
+### JUnit XML for CI test reports
+
+`--junit` writes every rule as a JUnit XML test case, the format GitLab,
+Jenkins, Azure Pipelines and GitHub test-report actions read. A failed rule
+shows as a failed test, so the merge request or build page lists what to fix
+next to your own test results.
+
+```bash
+# Every rule as a test case; the JSON report still goes to stdout
+mcpscore https://mcp.deepwiki.com/mcp --json --junit mcpscore.xml > report.json
+```
+
+```text
+...
+Audit finished. Final score: 153/172
+JUnit XML written to mcpscore.xml (155 test cases, 14 failed)
+```
+
+Each rule group is one test suite and each rule one test case, named by its
+rule id:
+
+```xml
+<testsuite name="security" tests="26" failures="1" errors="0" skipped="17" time="0" timestamp="...">
+  <properties>
+    <property name="target" value="https://mcp.deepwiki.com/mcp" />
+    <property name="score" value="153" />
+    <property name="max_score" value="172" />
+    <property name="percentage" value="89" />
+    ...
+  </properties>
+  <testcase name="security_origin_validation" classname="mcpscore.security" time="0">
+    <failure message="Streamable HTTP does not reject an invalid foreign Origin with HTTP 403, risking DNS rebinding. Observed HTTP status: 200." type="HIGH">Origin Header Validated (HIGH)
+...
+Suggested fix: Validate supplied Origin headers against the origins allowed for this endpoint. ...
+Basis: Transports §Security Warning (2025-03-26, 2025-06-18, 2025-11-25) and Streamable HTTP §Security &amp; Endpoint (2026-07-28): ...
+Docs: https://docs.mcpscore.dev/rules#security</failure>
+  </testcase>
+  <testcase name="auth_www_authenticate" classname="mcpscore.security" time="0">
+    <skipped message="Not applicable to this server." />
+  </testcase>
+```
+
+| Rule outcome | Test case |
+|---|---|
+| Passed | Passed |
+| Failed | `<failure>` with `type` set to the severity, and the message, suggested fix, basis and docs link as its text |
+| Skipped | `<skipped>` with the reason: not applicable, not enough data, turned off by configuration, or needs the 2026-07-28 lifecycle |
+| Failed readiness rule not counted in the score | `<skipped>` with the finding, so the test report does not fail on something the score does not count |
+| `--smoke` check | One case per observation in a `smoke` suite, named `check_id[tool]`, or `check_id[tool-operation-vector]` for the boundary checks |
+
+| Property | Value |
+|---|---|
+| Suites | One per rule group (`security`, `tools`, `readiness`, ...) in report order, plus `smoke` with `--smoke`. |
+| `<properties>` | On every suite: `target`, `transport`, `mcpscore_version`, `score`, `max_score`, `percentage`, `partial`, and the readiness score when readiness was assessed. |
+| `time` | `0`. Rules judge observations the audit collected once, so they have no duration of their own. |
+| Target shown | The same as SARIF: never a URL's userinfo, query, or fragment, a command's arguments, or rule `details`. |
+| `--junit -` | Writes UTF-8 to stdout. Combined with `--json` or `--sarif -`, exits `1` before the audit runs, as does naming the `--sarif` file. |
+
+The file is written before the gates run, so a job that fails on
+`--fail-under` still has it. A failed test case does not change mcpscore's
+exit code; the gates do. GitLab and Azure Pipelines only display failed test
+cases, while Jenkins' `junit` step marks the build unstable. The setup for
+each is in
+[GitLab and other CI](/ci-other-platforms#step-6-show-each-rule-in-the-test-report).
 
 ## What's next
 
