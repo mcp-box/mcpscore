@@ -2312,6 +2312,22 @@ class TestFailUnder:
         assert "auth_metadata_https (partial audit: only the checks that ran were judged)" in caplog.text
         assert "--fail-on high passed on a partial audit: only the checks that ran were judged" in caplog.text
 
+    def test_the_config_gate_judges_a_partial_audit_on_what_ran(self, caplog: LogCaptureFixture) -> None:
+        from mcpscore.cli import fail_under_exit_code
+
+        args = self._args()
+        failing = _report_payload(partial=True, config={"gate": {"fail_on": "HIGH", "failed": ["auth_metadata_https"]}})
+        clean = _report_payload(partial=True, config={"gate": {"fail_on": "HIGH", "failed": []}})
+        with caplog.at_level(logging.WARNING):
+            assert fail_under_exit_code(args, failing) == 3
+            assert fail_under_exit_code(args, clean) == 0
+
+        assert (
+            '[gate] fail_on = "high": 1 failed rule at or above HIGH: auth_metadata_https '
+            "(partial audit: only the checks that ran were judged)" in caplog.text
+        )
+        assert '[gate] fail_on = "high" passed on a partial audit: only the checks that ran were judged' in caplog.text
+
     def test_fail_on_and_the_config_gate_each_report(self, caplog: LogCaptureFixture) -> None:
         from mcpscore.cli import fail_under_exit_code
 

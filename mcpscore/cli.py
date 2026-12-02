@@ -669,34 +669,37 @@ def fail_under_exit_code(args: argparse.Namespace, report: dict, auditor: MCPAud
 
     fail_on: RuleSeverity | None = getattr(args, "fail_on", None)
     if fail_on is not None:
-        name = fail_on.name.lower()
         if auditor is not None:
             failed = [res.rule_id for res in auditor.failed_at_or_above(fail_on)]
         else:
             failed = failed_rule_ids(report, fail_on)
-        judged = " (partial audit: only the checks that ran were judged)" if report["partial"] else ""
-        if failed:
-            failures.append(
-                f"--fail-on {name}: {len(failed)} failed rule{'s' if len(failed) != 1 else ''} "
-                f"at or above {fail_on.name}: {', '.join(failed)}{judged}"
-            )
-        elif report["partial"]:
-            logger.warning("--fail-on %s passed on a partial audit: only the checks that ran were judged", name)
+        failures.extend(severity_gate(f"--fail-on {fail_on.name.lower()}", fail_on.name, failed, report["partial"]))
 
     gate: dict[str, Any] | None = (report.get("config") or {}).get("gate")
     configured = auditor.config.fail_on if auditor is not None and auditor.config is not None else None
     if configured is not None and auditor is not None:
         gate = {"fail_on": configured.name, "failed": auditor.config_gate_failures()}
-    if gate and gate["failed"]:
-        failed = gate["failed"]
-        failures.append(
-            f'[gate] fail_on = "{gate["fail_on"].lower()}": {len(failed)} failed rule{"s" if len(failed) != 1 else ""} '
-            f"at or above {gate['fail_on']}: {', '.join(failed)}"
-        )
+    if gate:
+        label = f'[gate] fail_on = "{gate["fail_on"].lower()}"'
+        failures.extend(severity_gate(label, gate["fail_on"], gate["failed"], report["partial"]))
 
     for failure in failures:
         logger.error("Gate failed — %s", failure)
     return 3 if failures else 0
+
+
+def severity_gate(label: str, threshold: str, failed: list[str], partial: bool) -> list[str]:
+    """Return the failure line of a severity gate (``--fail-on``, ``[gate] fail_on``), or none when it passed.
+
+    A partial audit is judged on the checks that ran: a failure says so, and a pass logs a warning.
+    """
+    if not failed:
+        if partial:
+            logger.warning("%s passed on a partial audit: only the checks that ran were judged", label)
+        return []
+    judged = " (partial audit: only the checks that ran were judged)" if partial else ""
+    plural = "s" if len(failed) != 1 else ""
+    return [f"{label}: {len(failed)} failed rule{plural} at or above {threshold}: {', '.join(failed)}{judged}"]
 
 
 def failed_rule_ids(report: dict, threshold: RuleSeverity) -> list[str]:

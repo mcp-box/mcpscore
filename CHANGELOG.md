@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a server that clears `--fail-under` with a failed HIGH rule still fails
   the build. It is the flag form of `[gate] fail_on` and works with or
   without a configuration file. A partial audit is judged on the checks
-  that ran, and the gate line says so.
+  that ran, and the gate line says so; `[gate] fail_on` now says so too,
+  and warns when it passes on a partial audit.
 - Every run lists its failed HIGH and CRITICAL rules in a "Blocking
   failures" block above the score line, and `--json` carries them as
   `blocking_failures` (rule id, name and severity, most severe first). Only
