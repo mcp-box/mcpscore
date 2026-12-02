@@ -752,12 +752,13 @@ def finish_server_audit(
 
 
 def validate_output_flags(args: argparse.Namespace) -> None:
-    """Reject an empty --sarif or --junit destination, and two outputs on stdout (it carries one document).
+    """Reject an empty --sarif or --junit destination, two outputs on stdout, and both outputs to one file.
 
     Raises:
         ValueError: ``--sarif=`` or ``--junit=`` (which would silently write
-            nothing), or more than one output asked to write to stdout, where
-            a consumer must not find two concatenated documents.
+            nothing), more than one output asked to write to stdout, where a
+            consumer must not find two concatenated documents, or --sarif and
+            --junit naming the same file, where the second would overwrite the first.
 
     """
     for flag, destination in (("--sarif", args.sarif), ("--junit", args.junit)):
@@ -774,6 +775,9 @@ def validate_output_flags(args: argparse.Namespace) -> None:
             f"{' and '.join(on_stdout)} {'both' if both else 'all'} write to stdout; "
             f"give {'one' if both else 'all but one'} of them a file name"
         )
+    files = [destination for destination in (args.sarif, args.junit) if destination not in (None, "-")]
+    if len(files) == 2 and Path(files[0]).resolve() == Path(files[1]).resolve():
+        raise ValueError(f"--sarif and --junit both name {files[1]}; give each its own file")
 
 
 def write_sarif(destination: str, report: dict, *, command: bool) -> None:
@@ -812,7 +816,7 @@ def write_junit(destination: str, report: dict, *, command: bool) -> None:
     root = build_junit(report, command=command)
     text = junit_text(root)
     if destination == "-":
-        sys.stdout.write(text)
+        write_stdout_utf8(text)
         return
     try:
         Path(destination).write_text(text, encoding="utf-8")
@@ -822,6 +826,21 @@ def write_junit(destination: str, report: dict, *, command: bool) -> None:
     logger.info(
         "JUnit XML written to %s (%s test cases, %s failed)", destination, root.get("tests"), root.get("failures")
     )
+
+
+def write_stdout_utf8(text: str) -> None:
+    """Write *text* to stdout as UTF-8 bytes, whatever the stream's own encoding.
+
+    The JUnit document declares UTF-8 and carries non-ASCII text (``§`` in
+    citations, server text), which a cp1252 stdout would mangle or refuse.
+    """
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is None:
+        sys.stdout.write(text)
+        return
+    sys.stdout.flush()
+    buffer.write(text.encode("utf-8"))
+    buffer.flush()
 
 
 def log_audit_outcome(auditor: MCPAuditor) -> None:

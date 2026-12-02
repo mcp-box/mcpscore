@@ -246,7 +246,7 @@ Docs: https://docs.mcpscore.dev/rules#security</failure>
 | `<properties>` | On every suite: `target`, `transport`, `mcpscore_version`, `score`, `max_score`, `percentage`, `partial`, and the readiness score when readiness was assessed. |
 | `time` | `0`. Rules judge observations the audit collected once, so they have no duration of their own. |
 | Target shown | The same as SARIF: never a URL's userinfo, query, or fragment, a command's arguments, or rule `details`. |
-| `--junit -` | Writes to stdout. Combined with `--json` or `--sarif -`, exits `1` before the audit runs. |
+| `--junit -` | Writes UTF-8 to stdout. Combined with `--json` or `--sarif -`, exits `1` before the audit runs, as does naming the `--sarif` file. |
 
 The file is written before the gates run, so a job that fails on
 `--fail-under` still has it. A failed test case does not change mcpscore's

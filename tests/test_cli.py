@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 from datetime import datetime
+import io
 import json
 import logging
 from pathlib import Path
@@ -3051,6 +3052,47 @@ class TestJunitOutput:
         argv = ["srv.py", "--json", "--sarif", "out.sarif", "--junit", "out.xml"]
         validate_output_flags(build_parser().parse_args(argv))
         validate_output_flags(build_parser().parse_args(["srv.py", "--sarif", "out.sarif", "--junit", "-"]))
+
+    @pytest.mark.parametrize(("sarif", "junit"), [("report.xml", "report.xml"), ("report.xml", "./report.xml")])
+    def test_one_file_for_sarif_and_junit_is_a_usage_error(self, sarif: str, junit: str) -> None:
+        args = build_parser().parse_args(["srv.py", "--sarif", sarif, "--junit", junit])
+        with pytest.raises(ValueError, match="--sarif and --junit both name"):
+            validate_output_flags(args)
+
+    def test_junit_on_a_non_utf8_stdout_is_still_utf8(self, monkeypatch: MonkeyPatch) -> None:
+        from mcpscore.cli import write_junit
+
+        raw = io.BytesIO()
+        stdout = io.TextIOWrapper(raw, encoding="cp1252")
+        monkeypatch.setattr(sys, "stdout", stdout)
+        report = _report_payload(
+            results=[
+                {
+                    "rule_id": "tools_annotations_present",
+                    "rule_name": "Tool annotations",
+                    "severity": "MEDIUM",
+                    "severity_value": 2,
+                    "passed": False,
+                    "message": "❌ Tool 指南 has no annotations (Tools §Annotations)",
+                    "details": None,
+                }
+            ]
+        )
+
+        write_junit("-", report, command=False)
+        stdout.flush()
+
+        root = ET.fromstring(raw.getvalue())
+        (failure,) = root.iter("failure")
+        assert failure.get("message") == "Tool 指南 has no annotations (Tools §Annotations)"
+
+    def test_a_text_only_stdout_gets_the_text(self, monkeypatch: MonkeyPatch) -> None:
+        from mcpscore.cli import write_stdout_utf8
+
+        stdout = io.StringIO()  # no .buffer, as some embedding hosts provide
+        monkeypatch.setattr(sys, "stdout", stdout)
+        write_stdout_utf8("<x>指南</x>")
+        assert stdout.getvalue() == "<x>指南</x>"
 
     async def test_unwritable_junit_destination_exits_one(
         self,
