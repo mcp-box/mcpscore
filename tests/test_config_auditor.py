@@ -278,6 +278,38 @@ def test_the_report_side_gate_agrees_with_the_auditor():
             assert failed_rule_ids(report, threshold) == expected, (era, threshold)
 
 
+def test_severity_gates_ignore_a_credential_that_spells_a_severity():
+    import argparse
+
+    from mcpscore.cli import fail_under_exit_code
+    from mcpscore.rules.base import RuleSeverity as Severity
+
+    rules = [make_rule("crit_fail", RuleSeverity.CRITICAL, passed=False)]
+    auditor = run(rules, gated(RuleSeverity.HIGH))
+    auditor.headers = {"Authorization": "Bearer CRITICAL"}
+    report = auditor.get_audit_report()
+    assert report["results"][0]["severity"] != "CRITICAL"  # the report copy is redacted
+
+    args = argparse.Namespace(fail_under=None, fail_under_readiness=None, fail_on=Severity.HIGH)
+    assert fail_under_exit_code(args, report, auditor) == 3
+    args.fail_on = None
+    assert fail_under_exit_code(args, report, auditor) == 3  # the [gate] alone
+
+
+def test_the_blocking_block_survives_a_credential_that_spells_a_key(caplog):
+    import logging
+
+    from mcpscore.cli import log_audit_outcome
+
+    auditor = run([make_rule("crit_fail", RuleSeverity.CRITICAL, passed=False)])
+    auditor.headers = {"X-Api-Key": "severity"}
+    caplog.set_level(logging.INFO)
+
+    log_audit_outcome(auditor)
+
+    assert "  CRITICAL crit_fail (crit_fail)" in caplog.messages
+
+
 # --- report block -------------------------------------------------------------
 
 

@@ -90,6 +90,9 @@ def mock_auditor() -> MagicMock:
     # `headers` is read to redact the smoke section.
     auditor.last_probes = None
     auditor.headers = None
+    auditor.config = None
+    auditor.blocking_failures = MagicMock(return_value=[])
+    auditor.failed_at_or_above = MagicMock(return_value=[])
     auditor.audit_data = MagicMock(transport_type=None, catalog_versions={})
     return auditor
 
@@ -2328,7 +2331,7 @@ class TestFailUnder:
             {"rule_id": "auth_metadata_https", "rule_name": "Auth metadata over HTTPS", "severity": "CRITICAL"},
             {"rule_id": "security_origin_validation", "rule_name": "Origin Header Validated", "severity": "HIGH"},
         ]
-        mock_auditor.get_audit_report = MagicMock(return_value=_report_payload(blocking_failures=blocking))
+        mock_auditor.blocking_failures = MagicMock(return_value=blocking)
         caplog.set_level(logging.INFO)
 
         finish_server_audit(self._args(), mock_auditor, "https://example.com/mcp", None)

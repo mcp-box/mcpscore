@@ -588,7 +588,7 @@ async def run_package_audit(
         logger.error("Could not read %s metadata: %s", package["registry"], package["error"])
         return 2
 
-    log_blocking_failures(report)
+    log_blocking_failures(auditor.blocking_failures())
     logger.info("Audit finished. Final score: %s/%s%s", report["score"], report["max_score"], config_qualifier(report))
     logger.info(
         "Packaging audit of %s — metadata only, the package was not downloaded or run.",
@@ -606,7 +606,7 @@ async def run_package_audit(
             write_junit(args.junit, full, command=False)
     # A package audit has no readiness axis (max 0): --fail-under gates the packaging
     # percentage, the only score this audit has, and --fail-on its packaging rules.
-    return fail_under_exit_code(args, report)
+    return fail_under_exit_code(args, report, auditor)
 
 
 def score_percentage(score: float, max_score: float) -> int:
@@ -620,7 +620,7 @@ def score_percentage(score: float, max_score: float) -> int:
     return round(score / max_score * 100)
 
 
-def fail_under_exit_code(args: argparse.Namespace, report: dict) -> int:
+def fail_under_exit_code(args: argparse.Namespace, report: dict, auditor: MCPAuditor | None = None) -> int:
     """Return 3 when the report fails a --fail-under gate, else 0.
 
     Gate semantics (each breach is logged before returning):
@@ -633,6 +633,10 @@ def fail_under_exit_code(args: argparse.Namespace, report: dict) -> int:
     - ``--fail-under-readiness`` compares the readiness percentage, and is
       skipped when readiness was not assessed at all (``max_score == 0``) —
       the GitHub Action's ``min-readiness`` semantics.
+
+    The severity gates (``--fail-on``, ``[gate] fail_on``) read *auditor*'s
+    results when given: the report has supplied credentials redacted from
+    every string and key, and a credential can equal a severity name.
     """
     failures: list[str] = []
 
@@ -666,7 +670,10 @@ def fail_under_exit_code(args: argparse.Namespace, report: dict) -> int:
     fail_on: RuleSeverity | None = getattr(args, "fail_on", None)
     if fail_on is not None:
         name = fail_on.name.lower()
-        failed = failed_rule_ids(report, fail_on)
+        if auditor is not None:
+            failed = [res.rule_id for res in auditor.failed_at_or_above(fail_on)]
+        else:
+            failed = failed_rule_ids(report, fail_on)
         judged = " (partial audit: only the checks that ran were judged)" if report["partial"] else ""
         if failed:
             failures.append(
@@ -676,7 +683,10 @@ def fail_under_exit_code(args: argparse.Namespace, report: dict) -> int:
         elif report["partial"]:
             logger.warning("--fail-on %s passed on a partial audit: only the checks that ran were judged", name)
 
-    gate = (report.get("config") or {}).get("gate")
+    gate: dict[str, Any] | None = (report.get("config") or {}).get("gate")
+    configured = auditor.config.fail_on if auditor is not None and auditor.config is not None else None
+    if configured is not None and auditor is not None:
+        gate = {"fail_on": configured.name, "failed": auditor.config_gate_failures()}
     if gate and gate["failed"]:
         failed = gate["failed"]
         failures.append(
@@ -707,9 +717,12 @@ def failed_rule_ids(report: dict, threshold: RuleSeverity) -> list[str]:
     ]
 
 
-def log_blocking_failures(report: dict) -> None:
-    """Log the counted HIGH and CRITICAL failures above the score line, so they are read before the number."""
-    blocking = report.get("blocking_failures") or []
+def log_blocking_failures(blocking: list[dict]) -> None:
+    """Log the counted HIGH and CRITICAL failures above the score line, so they are read before the number.
+
+    Takes ``MCPAuditor.blocking_failures()``, not the report's redacted copy: its
+    ids, names and severities are the engine's own text, never a credential.
+    """
     if not blocking:
         return
     plural = "s" if len(blocking) != 1 else ""
@@ -806,7 +819,7 @@ def finish_server_audit(
             write_sarif(args.sarif, report, command=args.stdio is not None)
         if args.junit:
             write_junit(args.junit, report, command=args.stdio is not None)
-    code = fail_under_exit_code(args, auditor.get_audit_report())
+    code = fail_under_exit_code(args, auditor.get_audit_report(), auditor)
     if code == 0 and smoke is not None and smoke.failed:
         logger.error("Gate failed — --smoke: %d smoke check(s) failed", smoke.failed)
         code = 4
@@ -925,7 +938,7 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
         # its own totals on its own line below.
         scored = report["summary"]["total"]
         considered = scored + report["summary"]["skipped"]
-        log_blocking_failures(report)
+        log_blocking_failures(auditor.blocking_failures())
         logger.info("⚠️  Partial audit (%s).", report["partial_reason"])
         logger.info("Only the auth, TLS, and transport surface was scored — not comparable to a full audit.")
         # The qualifier goes on the SAME line as the number. A partial audit of
@@ -942,7 +955,7 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             config_qualifier(report),
         )
     else:
-        log_blocking_failures(report)
+        log_blocking_failures(auditor.blocking_failures())
         logger.info(
             "Audit finished. Final score: %s/%s%s", report["score"], report["max_score"], config_qualifier(report)
         )
