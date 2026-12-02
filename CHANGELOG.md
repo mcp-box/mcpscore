@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--junit FILE` writes the audit as JUnit XML, so GitLab, Jenkins, Azure
+  Pipelines and GitHub test-report actions list each rule as a test case.
+  Each rule group is a test suite; a failed rule is a failure typed by its
+  severity, with the message, suggested fix, basis and docs link; a skipped
+  rule is skipped with the reason. A failed readiness rule that the score
+  does not count is skipped with its finding. `--smoke` checks are a `smoke`
+  suite. Every suite carries the target, score and percentage as properties.
+  `-` writes to stdout. Like `--sarif`, the file never shows a URL's
+  credentials or a command's arguments, and it is written before the gates
+  run.
+
 ### Fixed
 
 - A server that answers with its own JSON-RPC error -32001, such as

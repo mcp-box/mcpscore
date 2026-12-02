@@ -165,6 +165,35 @@ Exit code `3` now shows as a warning. Exit code `2`, a server mcpscore could
 not reach, still fails the pipeline, because that is a broken deployment and
 not a lower score.
 
+## Step 6: Show each rule in the test report
+
+GitLab shows JUnit XML test results on the merge request. Add `--junit` the
+same way as `--sarif` in step 2, and hand the file to GitLab as a `junit`
+report:
+
+```yaml .gitlab-ci.yml highlight={6-7,11-12}
+mcpscore:
+  image: python:3.13-slim
+  variables:
+    MCP_SERVER_URL: "https://your-server.example/mcp"
+  script:
+    - pip install "mcpscore==1.35.0"
+    - mcpscore "$MCP_SERVER_URL" --fail-under 90 --json --junit mcpscore.xml > mcpscore.json
+  artifacts:
+    when: always
+    paths:
+      - mcpscore.json
+    reports:
+      junit: mcpscore.xml
+```
+
+Check it: the merge request's test summary now lists mcpscore's failed rules
+by rule id, such as `security_origin_validation`, each with its message and
+suggested fix. The pipeline's Tests tab groups them by rule group. A failed
+test case does not fail the job; `--fail-under` still decides that. `--junit`
+needs mcpscore 1.35.0 or later. The file's layout is on the
+[CLI reference](/cli#junit-xml-for-ci-test-reports).
+
 ## Any other CI
 
 Jenkins, CircleCI, Buildkite, Azure Pipelines and the rest run shell
@@ -206,6 +235,14 @@ your CI's artifact step. SARIF is the format GitHub code scanning reads; the
 [GitHub Action](/github-action#send-findings-to-code-scanning) uploads it
 for you.
 
+To list each rule in your CI's test results, add `--junit mcpscore.xml` to
+the `mcpscore` line and publish the file with the CI's JUnit step:
+
+| CI | Step | Failed test cases |
+|---|---|---|
+| Jenkins | `junit testResults: 'mcpscore.xml', skipMarkingBuildUnstable: true` | Mark the build unstable unless `skipMarkingBuildUnstable` is set |
+| Azure Pipelines | `PublishTestResults@2` with `testResultsFormat: JUnit` and `testResultsFiles: mcpscore.xml` | Displayed only; `failTaskOnFailedTests` defaults to `false` |
+
 ## Recap
 
 - Install a pinned mcpscore and gate with `--fail-under`.
@@ -214,6 +251,7 @@ for you.
 - Pass a token through the masked `MCPSCORE_TOKEN` variable.
 - Audit the server in your repository with `--stdio` and its start command.
 - Report without blocking with `allow_failure: exit_codes: [3]`.
+- Show each rule in the test report with `--junit` and `reports: junit`.
 
 ## What's next
 

@@ -216,8 +216,8 @@ def _rule_entry(res: dict, rule: BaseRule | None, *, is_readiness: bool) -> dict
         "name": _pascal_case(rule_id),
         "shortDescription": {"text": res["rule_name"]},
         "fullDescription": {"text": full_description},
-        "helpUri": f"{RULES_URL}#{_heading_anchor(group)}",
-        "help": {"text": f"{res['rule_name']} — {RULES_URL}#{_heading_anchor(group)}"},
+        "helpUri": f"{RULES_URL}#{heading_anchor(group)}",
+        "help": {"text": f"{res['rule_name']} — {RULES_URL}#{heading_anchor(group)}"},
         "defaultConfiguration": {"level": LEVEL_BY_SEVERITY.get(res["severity"], "warning")},
         "properties": {"tags": [group], "category": group},
     }
@@ -370,7 +370,7 @@ def _pascal_case(rule_id: str) -> str:
     return "".join(part.capitalize() for part in rule_id.split("_") if part)
 
 
-def _heading_anchor(group: str) -> str:
+def heading_anchor(group: str) -> str:
     """Anchor of the group's heading on the rules page, as the docs generator titles it."""
     if group == "readiness":
         return "readiness-rules"

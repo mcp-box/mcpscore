@@ -18,6 +18,7 @@ from mcpscore import MCPAuditor, MCPClient, StdioCommand
 from mcpscore.config import ConfigError, RuleConfig
 from mcpscore.credential_challenge import challenge_summary, has_credential, redact_tree
 from mcpscore.enums import ConnectionErrorReason
+from mcpscore.junit import build_junit, junit_text
 from mcpscore.packages import InvalidCoordinateError, PackageCoordinate
 from mcpscore.probes import PROBE_UNAUTHENTICATED, credential_refused, observed_auth_status
 from mcpscore.report_evidence import evidence_preview
@@ -199,6 +200,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Write the failed rules as SARIF 2.1.0 to FILE ('-' for stdout) for GitHub code scanning. "
             "Passed and skipped rules are left out; --json carries the full report."
+        ),
+    )
+    output.add_argument(
+        "--junit",
+        metavar="FILE",
+        help=(
+            "Write every rule as a JUnit XML test case to FILE ('-' for stdout) for CI test reports: "
+            "failed rules fail, skipped rules skip. Smoke checks are included when --smoke is set."
         ),
     )
 
@@ -445,6 +454,7 @@ MCPSCORE_ONLY_OPTIONS = frozenset(
         "--smoke",
         "--call-all",
         "--sarif",
+        "--junit",
         "--no-config",
         "--oauth",
         "--callback-port",
@@ -565,12 +575,14 @@ async def run_package_audit(
     )
     logger.info("This scores how the server is published, not whether it speaks MCP; use --stdio for that.")
 
-    if args.json or args.sarif:
+    if args.json or args.sarif or args.junit:
         full = build_report(coordinate.display, None, auditor)
         if args.json:
             sys.stdout.write(json.dumps(full, indent=2, default=str) + "\n")
         if args.sarif:
             write_sarif(args.sarif, full, command=False)
+        if args.junit:
+            write_junit(args.junit, full, command=False)
     # A package audit has no readiness axis (max 0), so only --fail-under can gate it —
     # against the packaging percentage, the only score this audit has.
     return fail_under_exit_code(args, report)
@@ -710,7 +722,7 @@ def finish_server_audit(
     transport: MCPTransportType | None,
     smoke: SmokeReport | None = None,
 ) -> None:
-    """Finish a server audit: log the outcome, emit --json and --sarif, apply the gates.
+    """Finish a server audit: log the outcome, emit --json, --sarif and --junit, apply the gates.
 
     The shared tail of every completed server audit (full, partial, and
     modern-only). Exits with code 3 when a --fail-under gate fails, else
@@ -721,7 +733,7 @@ def finish_server_audit(
     log_audit_outcome(auditor)
     if smoke is not None:
         log_smoke_outcome(smoke)
-    if args.json or args.sarif:
+    if args.json or args.sarif or args.junit:
         report = build_report(target_display, transport, auditor)
         if smoke is not None:
             report["smoke"] = redact_tree(smoke.to_dict(), auditor.headers)
@@ -729,6 +741,8 @@ def finish_server_audit(
             sys.stdout.write(json.dumps(report, indent=2, default=str) + "\n")
         if args.sarif:
             write_sarif(args.sarif, report, command=args.stdio is not None)
+        if args.junit:
+            write_junit(args.junit, report, command=args.stdio is not None)
     code = fail_under_exit_code(args, auditor.get_audit_report())
     if code == 0 and smoke is not None and smoke.failed:
         logger.error("Gate failed — --smoke: %d smoke check(s) failed", smoke.failed)
@@ -738,18 +752,28 @@ def finish_server_audit(
 
 
 def validate_output_flags(args: argparse.Namespace) -> None:
-    """Reject an empty --sarif destination, and --json together with --sarif - (stdout carries one document).
+    """Reject an empty --sarif or --junit destination, and two outputs on stdout (it carries one document).
 
     Raises:
-        ValueError: ``--sarif=`` (which would silently write nothing), or both
-            outputs asked to write to stdout, where a consumer must not find
-            two concatenated JSON objects.
+        ValueError: ``--sarif=`` or ``--junit=`` (which would silently write
+            nothing), or more than one output asked to write to stdout, where
+            a consumer must not find two concatenated documents.
 
     """
-    if args.sarif is not None and not args.sarif.strip():
-        raise ValueError("--sarif needs a file name, or - for stdout")
-    if args.json and args.sarif == "-":
-        raise ValueError("--json and --sarif - both write to stdout; give --sarif a file name")
+    for flag, destination in (("--sarif", args.sarif), ("--junit", args.junit)):
+        if destination is not None and not destination.strip():
+            raise ValueError(f"{flag} needs a file name, or - for stdout")
+    on_stdout = [
+        flag
+        for flag, chosen in (("--json", args.json), ("--sarif -", args.sarif == "-"), ("--junit -", args.junit == "-"))
+        if chosen
+    ]
+    if len(on_stdout) > 1:
+        both = len(on_stdout) == 2
+        raise ValueError(
+            f"{' and '.join(on_stdout)} {'both' if both else 'all'} write to stdout; "
+            f"give {'one' if both else 'all but one'} of them a file name"
+        )
 
 
 def write_sarif(destination: str, report: dict, *, command: bool) -> None:
@@ -776,6 +800,28 @@ def write_sarif(destination: str, report: dict, *, command: bool) -> None:
         logger.error("Usage error: cannot write SARIF to %s: %s", destination, e)  # noqa: TRY400 — usage error
         sys.exit(1)
     logger.info("SARIF written to %s (%d finding%s)", destination, findings, "" if findings == 1 else "s")
+
+
+def write_junit(destination: str, report: dict, *, command: bool) -> None:
+    """Write the report as JUnit XML to ``destination`` (``-`` is stdout).
+
+    Like ``write_sarif``: written before the gates run, so a failing build
+    still carries its test report, and a destination that cannot be written
+    is a usage error (exit 1).
+    """
+    root = build_junit(report, command=command)
+    text = junit_text(root)
+    if destination == "-":
+        sys.stdout.write(text)
+        return
+    try:
+        Path(destination).write_text(text, encoding="utf-8")
+    except OSError as e:
+        logger.error("Usage error: cannot write JUnit XML to %s: %s", destination, e)  # noqa: TRY400 — usage error
+        sys.exit(1)
+    logger.info(
+        "JUnit XML written to %s (%s test cases, %s failed)", destination, root.get("tests"), root.get("failures")
+    )
 
 
 def log_audit_outcome(auditor: MCPAuditor) -> None:

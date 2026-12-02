@@ -247,6 +247,10 @@ flags are added. Existing flags keep their meaning.
   by `ruleId` = `rule_id`. The severity-to-level mapping and the
   `primaryLocationLineHash` fingerprint (a hash of the rule and the target)
   keep their meaning, so code scanning alerts survive an upgrade.
+- `--junit FILE` writes JUnit XML with one test case per rule, named by its
+  `rule_id`. A failed rule is a `<failure>` whose `type` is its severity; a
+  skipped rule is `<skipped>`. Suite names and `classname` follow the rule's
+  group, which can move between releases, so key on the test case name.
 
 | Exit code | Meaning |
 |---|---|

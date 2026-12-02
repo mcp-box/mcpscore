@@ -134,8 +134,9 @@ posts the report as a pull request comment:
     min-score: 80
 ```
 
-`--json` writes the full report to stdout and `--sarif FILE` writes failed
-rules for GitHub code scanning.
+`--json` writes the full report to stdout, `--sarif FILE` writes failed
+rules for GitHub code scanning, and `--junit FILE` writes every rule as a
+JUnit test case for CI test reports.
 More: [GitHub Action](https://docs.mcpscore.dev/github-action),
 [other CI systems](https://docs.mcpscore.dev/ci-other-platforms).
 
