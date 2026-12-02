@@ -29,6 +29,8 @@ from mcpscore.skills import (
     split_frontmatter,
 )
 
+from .sdk_fakes import sdk_timeout
+
 
 def entry(name: str, files: dict[str, str] | None = None) -> dict[str, Any]:
     files = files if files is not None else {"SKILL.md": f"---\nname: {name}\ndescription: d\n---\n"}
@@ -218,7 +220,7 @@ class TestCollector:
         ("error", "expected"),
         [
             (MCPError(code=-32601, message="nope"), {"outcome": "rpc_error", "error_code": -32601}),
-            (MCPError(code=-32001, message="slow"), {"outcome": "timeout"}),
+            (sdk_timeout("skills/list"), {"outcome": "timeout"}),
             (TimeoutError(), {"outcome": "timeout"}),
             (RuntimeError("boom"), {"outcome": "transport", "exception": "RuntimeError"}),
             (_validation_error(), {"outcome": "malformed"}),
@@ -316,7 +318,7 @@ class TestCollector:
             1,
         )
 
-    @pytest.mark.parametrize("error", [MCPError(code=-32001, message="slow"), RuntimeError("gone")])
+    @pytest.mark.parametrize("error", [sdk_timeout("skills/list"), RuntimeError("gone")])
     async def test_unknown_directory_needs_a_whole_root_listing(self, error: Exception):
         root = "skill://a"
         session = FakeSession([{"skills": [entry("a")]}], errors={f"resources/directory/read:{root}": error})

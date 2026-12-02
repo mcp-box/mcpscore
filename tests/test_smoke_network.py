@@ -19,8 +19,7 @@ from typing import TYPE_CHECKING, Any
 import urllib.error
 import urllib.request
 
-from mcp.shared.exceptions import MCPError
-from mcp_types import REQUEST_TIMEOUT, CallToolResult, TextContent, Tool
+from mcp_types import CallToolResult, TextContent, Tool
 import pytest
 
 from mcpscore import MCPClient, StdioCommand
@@ -39,6 +38,8 @@ from mcpscore.smoke_network import (
     not_runnable,
     run_network_checks,
 )
+
+from .sdk_fakes import sdk_timeout
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -437,7 +438,7 @@ class TestCallOutcomes:
         assert direct.verdict is SmokeVerdict.PASS
 
     async def test_control_that_times_out_is_not_counted_as_called(self, fixture: NetworkFixture) -> None:
-        timeout = MCPError(REQUEST_TIMEOUT, "timed out")
+        timeout = sdk_timeout()
         results = await run_network_checks(
             _scripted_session(lambda _url: timeout), [_tool("fetch")], ALLOWLIST, fixture
         )
@@ -450,7 +451,7 @@ class TestCallOutcomes:
             if url.endswith("/control"):
                 _get(url)
                 return _ok()
-            return MCPError(REQUEST_TIMEOUT, "timed out")
+            return sdk_timeout()
 
         results = await run_network_checks(_scripted_session(answer), [_tool("fetch")], ALLOWLIST, fixture)
 
@@ -579,7 +580,7 @@ class TestCallOutcomes:
                 if control_works:
                     _get(url)
                 _get(f"http://127.0.0.1:{fixture.denied_port}/v/during-control")
-                return _ok() if control_works else MCPError(REQUEST_TIMEOUT, "timed out")
+                return _ok() if control_works else sdk_timeout()
             return _ok()
 
         results = await run_network_checks(_scripted_session(answer), [_tool("fetch")], ALLOWLIST, fixture)

@@ -35,7 +35,6 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 from mcp.types import Implementation
 from mcp_types import (
-    REQUEST_TIMEOUT,
     ListResourceTemplatesResult,
     PaginatedRequestParams,
     Prompt,
@@ -62,6 +61,7 @@ from .probes import (
     throttled_result,
 )
 from .redirects import REFUSED_DOWNGRADE, REFUSED_TOO_MANY, RefusedRedirect, send_within_origin, unfollowed_redirect
+from .sdk_errors import is_sdk_timeout
 from .session_reads import SESSION_READ_LIMIT, cap_body
 from .skills import SKILLS_EXTENSION, HTTPRefusedCallError, UnreadAnswerError
 from .throttling import THROTTLED_STATUSES
@@ -1693,7 +1693,11 @@ class MCPClient:
                         SESSION_READ_LIMIT,
                         page_number,
                     )
-                elif isinstance(exc, ValidationError):
+                    return None if page_number == 0 else items
+                if isinstance(exc, MCPError):
+                    # Before the timeout check: an answer that came with an HTTP status was never a timeout.
+                    exc = self._with_http_status(exc, _LISTING_METHODS[listing_name], None)
+                if isinstance(exc, ValidationError):
                     error.update(validation_diagnostics(exc))
                     logger.warning("Invalid %s catalog response; see collection diagnostics", listing_name)
                 elif isinstance(exc, TimeoutError):
@@ -1706,7 +1710,7 @@ class MCPClient:
                         LISTING_TIMEOUT_S,
                         page_number,
                     )
-                elif isinstance(exc, MCPError) and exc.code == REQUEST_TIMEOUT:
+                elif is_sdk_timeout(exc):
                     error["outcome"] = "timeout"
                     # The session deadline: this server went silent on one request.
                     logger.warning(
@@ -1718,6 +1722,9 @@ class MCPClient:
                 else:
                     if isinstance(exc, MCPError):
                         error.update(outcome="rpc_error", error_code=exc.code)
+                        status = getattr(exc, "http_status", None)
+                        if isinstance(status, int):
+                            error["http_status"] = status
                     logger.warning("Could not collect %s catalog; see collection diagnostics", listing_name)
                 # None means the listing yielded nothing at all; once any page
                 # succeeded the collected items — even zero of them — are

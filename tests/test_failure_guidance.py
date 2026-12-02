@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from mcp import ListToolsResult
 from mcp.shared.exceptions import MCPError
-from mcp_types import REQUEST_TIMEOUT, ServerCapabilities, Tool, ToolsCapability
+from mcp_types import ServerCapabilities, Tool, ToolsCapability
 from pydantic import ValidationError
 import pytest
 
@@ -13,6 +13,8 @@ from mcpscore.mcp_client import MCPClient
 from mcpscore.rules import AuditData, RuleResult, RuleSeverity
 from mcpscore.rules.capabilities import CapabilityToolsPresentRule
 from mcpscore.rules.tools import ToolsInputSchemaValidRule, ToolsOutputSchemaValidRule
+
+from .sdk_fakes import sdk_timeout
 
 
 def test_fix_serialization_and_unicode_boundary():
@@ -135,7 +137,7 @@ async def test_rejected_catalog_preserves_location_and_omits_raw_input(caplog):
     ("exc", "outcome"),
     [
         (TimeoutError(), "timeout"),
-        (MCPError(REQUEST_TIMEOUT, "secret"), "timeout"),
+        (sdk_timeout("tools/list"), "timeout"),
         (MCPError(-32601, "secret"), "rpc_error"),
         (RuntimeError("secret"), "collection_error"),
     ],

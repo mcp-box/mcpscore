@@ -207,7 +207,10 @@ class CapabilityDeclarationRule(BaseRule):
                 message = f"❌ {self.method} timed out before a catalog page was collected."
                 suggested_fix = f"Check {self.method} latency and server availability, then retry the audit."
             elif outcome == "rpc_error":
-                message = f"❌ {self.method} returned JSON-RPC error {collection_error.get('error_code')}."
+                status = collection_error.get("http_status")
+                message = f"❌ {self.method} returned JSON-RPC error {collection_error.get('error_code')}" + (
+                    f" with HTTP {status}." if status is not None else "."
+                )
                 suggested_fix = (
                     f"Check the server-side error for {self.method} and correct the method or "
                     f"access configuration, then retry."

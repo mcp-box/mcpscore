@@ -7,9 +7,10 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from mcp.shared.exceptions import MCPError
-from mcp_types import CONNECTION_CLOSED, REQUEST_TIMEOUT
+from mcp_types import CONNECTION_CLOSED
 
 from .mcp_client import RawRequest, RawResult
+from .sdk_errors import is_sdk_timeout
 from .smoke import SMOKE_CALL_TIMEOUT_S
 
 if TYPE_CHECKING:
@@ -40,7 +41,7 @@ async def call_tool_raw(session: ClientSession, tool: str, arguments: dict[str, 
     try:
         raw = await session.send_request(request, RawResult, request_read_timeout_seconds=SMOKE_CALL_TIMEOUT_S)
     except MCPError as exc:
-        if exc.code == REQUEST_TIMEOUT:
+        if is_sdk_timeout(exc):
             return ProbeCallOutcome(answered=False, failure=f"no answer within {SMOKE_CALL_TIMEOUT_S:.0f}s")
         if exc.code == CONNECTION_CLOSED:
             return ProbeCallOutcome(answered=False, failure="connection closed during tools/call")
