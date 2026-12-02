@@ -90,6 +90,9 @@ def mock_auditor() -> MagicMock:
     # `headers` is read to redact the smoke section.
     auditor.last_probes = None
     auditor.headers = None
+    auditor.config = None
+    auditor.blocking_failures = MagicMock(return_value=[])
+    auditor.failed_at_or_above = MagicMock(return_value=[])
     auditor.audit_data = MagicMock(transport_type=None, catalog_versions={})
     return auditor
 
@@ -2255,6 +2258,145 @@ class TestFailUnder:
         args = self._args(argv=["--fail-under-readiness", "50"])
         report = _report_payload(readiness={"score": 0, "max_score": 0, "results": []})
         assert fail_under_exit_code(args, report) == 0
+
+    @staticmethod
+    def _failed(rule_id: str, severity: str, *, passed: bool = False) -> dict:
+        return {"rule_id": rule_id, "rule_name": rule_id, "severity": severity, "passed": passed, "message": "x"}
+
+    def test_fail_on_fails_on_a_counted_failure_at_or_above_it(self, caplog: LogCaptureFixture) -> None:
+        from mcpscore.cli import fail_under_exit_code
+
+        report = _report_payload(
+            score=95,
+            results=[
+                self._failed("security_origin_validation", "HIGH"),
+                self._failed("server_title_present", "MEDIUM"),
+                self._failed("auth_metadata_https", "CRITICAL", passed=True),
+            ],
+        )
+        with caplog.at_level(logging.ERROR):
+            code = fail_under_exit_code(self._args(argv=["--fail-on", "high"]), report)
+
+        assert code == 3
+        assert "Gate failed — --fail-on high: 1 failed rule at or above HIGH: security_origin_validation" in caplog.text
+
+    def test_fail_on_passes_below_it(self) -> None:
+        from mcpscore.cli import fail_under_exit_code
+
+        report = _report_payload(results=[self._failed("server_title_present", "MEDIUM")])
+        assert fail_under_exit_code(self._args(argv=["--fail-on", "HIGH"]), report) == 0
+
+    def test_fail_on_counts_readiness_only_when_the_score_does(self) -> None:
+        from mcpscore.cli import fail_under_exit_code
+
+        ready = [self._failed("readiness_2026_server_discover", "CRITICAL")]
+        args = self._args(argv=["--fail-on", "critical"])
+        informative = _report_payload(
+            readiness={"score": 0, "max_score": 5, "counted_in_main": False, "results": ready}
+        )
+        counted = _report_payload(readiness={"score": 0, "max_score": 5, "counted_in_main": True, "results": ready})
+
+        assert fail_under_exit_code(args, informative) == 0
+        assert fail_under_exit_code(args, counted) == 3
+
+    def test_fail_on_judges_a_partial_audit_on_what_ran(self, caplog: LogCaptureFixture) -> None:
+        from mcpscore.cli import fail_under_exit_code
+
+        args = self._args(argv=["--fail-on", "high"])
+        failing = _report_payload(partial=True, results=[self._failed("auth_metadata_https", "CRITICAL")])
+        clean = _report_payload(partial=True, results=[self._failed("auth_metadata_https", "CRITICAL", passed=True)])
+        with caplog.at_level(logging.WARNING):
+            assert fail_under_exit_code(args, failing) == 3
+            assert fail_under_exit_code(args, clean) == 0
+
+        assert "auth_metadata_https (partial audit: only the checks that ran were judged)" in caplog.text
+        assert "--fail-on high passed on a partial audit: only the checks that ran were judged" in caplog.text
+
+    def test_the_config_gate_judges_a_partial_audit_on_what_ran(self, caplog: LogCaptureFixture) -> None:
+        from mcpscore.cli import fail_under_exit_code
+
+        args = self._args()
+        failing = _report_payload(partial=True, config={"gate": {"fail_on": "HIGH", "failed": ["auth_metadata_https"]}})
+        clean = _report_payload(partial=True, config={"gate": {"fail_on": "HIGH", "failed": []}})
+        with caplog.at_level(logging.WARNING):
+            assert fail_under_exit_code(args, failing) == 3
+            assert fail_under_exit_code(args, clean) == 0
+
+        assert (
+            '[gate] fail_on = "high": 1 failed rule at or above HIGH: auth_metadata_https '
+            "(partial audit: only the checks that ran were judged)" in caplog.text
+        )
+        assert '[gate] fail_on = "high" passed on a partial audit: only the checks that ran were judged' in caplog.text
+
+    def test_fail_on_and_the_config_gate_each_report(self, caplog: LogCaptureFixture) -> None:
+        from mcpscore.cli import fail_under_exit_code
+
+        report = _report_payload(
+            results=[self._failed("server_title_present", "MEDIUM")],
+            config={"gate": {"fail_on": "CRITICAL", "failed": []}},
+        )
+        with caplog.at_level(logging.ERROR):
+            assert fail_under_exit_code(self._args(argv=["--fail-on", "medium"]), report) == 3
+        assert "--fail-on medium: 1 failed rule at or above MEDIUM: server_title_present" in caplog.text
+        assert "[gate]" not in caplog.text
+
+    def test_blocking_failures_print_before_the_score(self, mock_auditor: MagicMock, caplog: LogCaptureFixture) -> None:
+        from mcpscore.cli import finish_server_audit
+
+        blocking = [
+            {"rule_id": "auth_metadata_https", "rule_name": "Auth metadata over HTTPS", "severity": "CRITICAL"},
+            {"rule_id": "security_origin_validation", "rule_name": "Origin Header Validated", "severity": "HIGH"},
+        ]
+        mock_auditor.blocking_failures = MagicMock(return_value=blocking)
+        caplog.set_level(logging.INFO)
+
+        finish_server_audit(self._args(), mock_auditor, "https://example.com/mcp", None)
+
+        lines = caplog.messages
+        heading = lines.index("Blocking failures — 2 failed rules at HIGH or above:")
+        assert lines[heading + 1] == "  CRITICAL auth_metadata_https (Auth metadata over HTTPS)"
+        assert lines[heading + 2] == "  HIGH     security_origin_validation (Origin Header Validated)"
+        assert lines[heading + 3].startswith("Audit finished. Final score: 85/100")
+
+    def test_no_blocking_block_without_blocking_failures(
+        self, mock_auditor: MagicMock, caplog: LogCaptureFixture
+    ) -> None:
+        from mcpscore.cli import finish_server_audit
+
+        caplog.set_level(logging.INFO)
+        finish_server_audit(self._args(), mock_auditor, "https://example.com/mcp", None)
+        assert "Blocking failures" not in caplog.text
+
+    def test_fail_on_inside_a_stdio_command_warns(self) -> None:
+        assert misplaced_stdio_options(["uv", "run", "server.py", "--fail-on", "high"]) == ["--fail-on"]
+
+    async def test_package_audit_fails_on_its_packaging_rules(
+        self, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
+    ) -> None:
+        async def fake_fetch(coordinate, client=None):
+            return PackageMetadata(coordinate=coordinate, outcome=PackageOutcome.OK, resolved_version="1.0.0")
+
+        monkeypatch.setattr("mcpscore.mcp_auditor.fetch_package_metadata", fake_fetch)
+        args = build_parser().parse_args(["--fail-on", "low", "--package", "npm:server"])
+
+        with caplog.at_level(logging.INFO):
+            assert await run_package_audit(args, PackageCoordinate.parse("npm:server")) == 3
+        assert "Gate failed — --fail-on low:" in caplog.text
+
+    @pytest.mark.parametrize("value", ["critical", "High", "MEDIUM", "low"])
+    def test_fail_on_takes_any_severity_in_any_case(self, value: str) -> None:
+        from mcpscore.rules.base import RuleSeverity
+
+        assert self._args(argv=["--fail-on", value]).fail_on is RuleSeverity[value.upper()]
+
+    async def test_an_unknown_fail_on_severity_is_a_usage_error(
+        self, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
+    ) -> None:
+        monkeypatch.setattr(sys, "argv", ["mcpscore", "https://example.com/mcp", "--fail-on", "severe"])
+        with pytest.raises(SystemExit) as exc_info:
+            await async_main()
+        assert exc_info.value.code == 1
+        assert "'severe' is not a severity (expected one of critical, high, medium, low)" in caplog.text
 
     async def test_full_audit_below_threshold_exits_3_end_to_end(
         self,

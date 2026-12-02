@@ -108,6 +108,7 @@ change bumps `schema_version`.
 | `server_info` | object or null | `name` and `version` the server reported. `null` when identity was never observed |
 | `package` | object or null | Always present. `null` for a server audit, an object for a [package audit](#package-audits) |
 | `summary` | object | `total`, `passed`, `failed`, `skipped`, and `by_severity` counts |
+| `blocking_failures[]` | array | Failed rules counted in the score at HIGH or CRITICAL, most severe first: `rule_id`, `rule_name`, `severity`. Empty when there are none |
 | `results[]` | array | One entry per rule that ran: `rule_id`, `rule_name`, `severity`, `severity_value`, `passed`, `message`, `details`, and `suggested_fix` on failures that have [guidance](#failure-guidance) |
 | `skipped_rules[]` | array | One entry per rule that did not run: `rule_id`, `rule_name`, `reason`, `group_name` |
 | `spec` | object | `negotiated_version`, `session_protocol_version`, `latest_version`, `readiness_target`, `era`, `catalog_versions` |
@@ -257,7 +258,7 @@ flags are added. Existing flags keep their meaning.
 | `0` | Audit completed. With no gate flags, this is the result whatever the score |
 | `1` | Audit never attempted: usage error, or `--oauth` failed (timeout, refusal, registration or token-exchange failure) |
 | `2` | Could not connect to the target, with no fallback available |
-| `3` | Audit completed but `--fail-under`, `--fail-under-readiness`, or a configured `[gate]` was not met. A partial audit always fails `--fail-under` |
+| `3` | Audit completed but `--fail-under`, `--fail-under-readiness`, `--fail-on`, or a configured `[gate]` was not met. A partial audit always fails `--fail-under`, and is judged on the checks that ran by `--fail-on` and `[gate]` |
 | `4` | Audit completed but a `--smoke` check failed. When a threshold also fails, `3` is returned |
 
 For what to do about each code, see [troubleshooting](/troubleshooting).

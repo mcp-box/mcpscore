@@ -107,6 +107,8 @@ Gate failed — [gate] fail_on = "critical": 1 failed rule at or above CRITICAL:
 The exit code is `3`, the same code as `--fail-under`, so a CI step that
 already fails on a low score now fails on this rule too. Re-ranking in Step 2
 is what put the rule over the line. A rule that is `off` never trips the gate.
+Without a configuration file, `--fail-on critical` on the command line sets
+the same gate.
 
 ### Step 4: Fix the server and watch it pass
 

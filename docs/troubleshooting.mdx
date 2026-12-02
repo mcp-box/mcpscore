@@ -329,9 +329,10 @@ Gate failed — --fail-under 90: score 96/114 (84%) is below the required 90%
 
 **Cause:** the score, as a rounded percentage, is below `--fail-under`; or
 the readiness percentage is below `--fail-under-readiness`; or a rule at or
-above a `[gate] fail_on` severity failed.
+above the `--fail-on` or `[gate] fail_on` severity failed.
 **Fix:** the failed rules are the `❌` lines above the score, each with a
-`Fix:` line. [Improve your score](/improve-your-score) covers the rules most
+`Fix:` line. The `Blocking failures` list just above the score names the
+HIGH and CRITICAL ones. [Improve your score](/improve-your-score) covers the rules most
 servers fail. To change what the gate counts, see
 [Configure rules](/configure-rules).
 

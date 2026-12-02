@@ -56,6 +56,9 @@ from .spec import DRAFT, LATEST, Era
 
 logger = logging.getLogger(__name__)
 
+BLOCKING_SEVERITY = RuleSeverity.HIGH
+"""Failed rules at or above this severity are listed in the report's ``blocking_failures``."""
+
 TLS_PROBE_TIMEOUT_S = 10
 """Timeout for probing the negotiated TLS version of an HTTPS server."""
 
@@ -786,10 +789,24 @@ class MCPAuditor:
         """
         if self.config is None or self.config.fail_on is None:
             return []
+        return [res.rule_id for res in self.failed_at_or_above(self.config.fail_on)]
+
+    def failed_at_or_above(self, threshold: RuleSeverity) -> list[RuleResult]:
+        """Return the failed results that count toward the main score with a severity at or above *threshold*.
+
+        Readiness results count only when this run promoted them into the main
+        score, as ``--fail-under`` treats them. Severities are the configured
+        ones, so a re-ranked rule is judged at its new level.
+        """
         counted = list(self.results)
         if self.readiness_promoted:
             counted.extend(self.readiness_results)
-        return [res.rule_id for res in counted if not res.passed and res.severity >= self.config.fail_on]
+        return [res for res in counted if not res.passed and res.severity >= threshold]
+
+    def blocking_failures(self) -> list[dict]:
+        """Return the counted HIGH and CRITICAL failures, most severe first, for the report's ``blocking_failures``."""
+        failed = sorted(self.failed_at_or_above(BLOCKING_SEVERITY), key=lambda res: -res.severity)
+        return [{"rule_id": res.rule_id, "rule_name": res.rule_name, "severity": res.severity.name} for res in failed]
 
     def _config_report(self, config: RuleConfig) -> dict:
         """Build the additive ``config`` block: what was applied, so a configured score explains itself."""
@@ -1215,6 +1232,7 @@ class MCPAuditor:
             "enterprise_managed_auth": self._enterprise_managed_auth_report(),
             "credential_challenge": self._credential_challenge_report(),
             "summary": self.get_audit_summary(),
+            "blocking_failures": self.blocking_failures(),
             "results": [res.to_dict() for res in self.results],
             "skipped_rules": [s.to_dict() for s in self.skipped_rules],
             "spec": {

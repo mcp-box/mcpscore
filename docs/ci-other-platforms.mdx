@@ -56,6 +56,11 @@ anything but `0`, so the threshold is the gate. The other codes a job can see
 are `2` when mcpscore cannot connect and `1` for a usage error; the
 [troubleshooting](/troubleshooting) page lists them all.
 
+A score of 90% can still hide a failed HIGH rule. Add `--fail-on high` to
+fail the job on any failed HIGH or CRITICAL rule as well, whatever the
+score; the job log lists them under `Blocking failures` above the score.
+`--fail-on` needs mcpscore 1.35.0 or later, so raise the pin first.
+
 Pin the version you tested. A new mcpscore release can add rules, and an
 unpinned install would move your score on a day your server did not change.
 Bump the pin in its own merge request, where a score change has one cause.
@@ -256,6 +261,6 @@ the `mcpscore` line and publish the file with the CI's JUnit step:
 ## What's next
 
 - [Configure rules](/configure-rules) to turn off rules that do not fit your
-  server, or fail the gate on any HIGH finding with `[gate]`.
+  server, and re-rank the ones that matter most for `--fail-on`.
 - [Improve your score](/improve-your-score) for the fixes most servers need.
 - [Troubleshooting](/troubleshooting) when the job exits `2`.

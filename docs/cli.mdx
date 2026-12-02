@@ -60,6 +60,7 @@ extra processes stay silent.
 | `--no-config` | off | Ignores any configuration file. Standard rules and weights. |
 | `--fail-under PCT` | none | Exits `3` when the score as a rounded percentage is below `PCT` (0 to 100). A partial audit always fails it. |
 | `--fail-under-readiness PCT` | none | Exits `3` when the readiness percentage for the latest spec revision is below `PCT`. Skipped when readiness was not assessed. |
+| `--fail-on SEVERITY` | none | Exits `3` when any failed rule counted in the score is at or above `SEVERITY` (`critical`, `high`, `medium`, or `low`), whatever the score. The flag form of `[gate] fail_on`. A partial audit is judged on the checks that ran, and the gate line says so. See [fail on a severity](#fail-on-a-severity). |
 
 ## Smoke checks
 
@@ -98,7 +99,7 @@ Other headers are sent and make no such claim.
 | `0` | The audit completed and every gate that was set passed | Green |
 | `1` | The audit never ran: a usage error, an unwritable `--sarif` or `--junit` file, or a failed `--oauth` sign-in | Fix the invocation |
 | `2` | Could not connect to the server, or could not read the package registry | Fix the target or the network |
-| `3` | The audit completed but `--fail-under`, `--fail-under-readiness`, or a `[gate]` was not met | The server needs work |
+| `3` | The audit completed but `--fail-under`, `--fail-under-readiness`, `--fail-on`, or a `[gate]` was not met | The server needs work |
 | `4` | The audit completed but a `--smoke` check failed. When a threshold gate also fails, `3` wins | The tools are broken |
 
 Without a gate flag or a configured `[gate]`, a completed audit exits `0`
@@ -109,6 +110,33 @@ Audit finished. Final score: 96/114
 ...
 Gate failed — --fail-under 90: score 96/114 (84%) is below the required 90%
 ```
+
+### Fail on a severity
+
+A score can clear `--fail-under` while a HIGH or CRITICAL rule fails.
+`--fail-on` fails the run on the rule instead of the number:
+
+```bash
+# Fail the job on any failed HIGH or CRITICAL rule, whatever the score
+mcpscore https://mcp.deepwiki.com/mcp --fail-on high
+```
+
+```text
+...
+Blocking failures — 1 failed rule at HIGH or above:
+  HIGH     security_origin_validation (Origin Header Validated)
+Audit finished. Final score: 153/172
+...
+Gate failed — --fail-on high: 1 failed rule at or above HIGH: security_origin_validation
+```
+
+The score is 89% and the exit code is `3`. Every run lists its failed HIGH
+and CRITICAL rules above the score line, with or without the flag, and
+`--json` carries them as `blocking_failures`. Only rules counted in the score
+are judged: readiness rules count when a modern-lifecycle server's score
+includes them, the same as for `--fail-under`. A severity re-ranked in
+`mcpscore.toml` is judged at its new level. Combine `--fail-on` with
+`--fail-under` to gate on both; each failing gate names itself.
 
 A `2` that says the URL was redirected means mcpscore follows a redirect only
 within the endpoint's origin and with the request unchanged. Audit the URL
