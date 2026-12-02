@@ -59,6 +59,7 @@ are `2` when mcpscore cannot connect and `1` for a usage error; the
 A score of 90% can still hide a failed HIGH rule. Add `--fail-on high` to
 fail the job on any failed HIGH or CRITICAL rule as well, whatever the
 score; the job log lists them under `Blocking failures` above the score.
+`--fail-on` needs mcpscore 1.35.0 or later, so raise the pin first.
 
 Pin the version you tested. A new mcpscore release can add rules, and an
 unpinned install would move your score on a day your server did not change.
