@@ -124,7 +124,8 @@ Gate failed — --fail-under 90: score 96/114 (84%) is below the required 90%
 ```
 
 A refactor that drops a tool description now fails the pull request instead
-of reaching someone's agent. On GitHub, the Action runs the same gate and
+of reaching someone's agent. Add `--fail-on high` to also fail on any failed
+HIGH or CRITICAL rule, whatever the score. On GitHub, the Action runs the same gate and
 posts the report as a pull request comment:
 
 ```yaml
@@ -217,7 +218,7 @@ More: [package audits](https://docs.mcpscore.dev/package-audits).
 | `0`       | The audit completed and every gate passed                          |
 | `1`       | The audit never ran: a usage error or a failed `--oauth` flow      |
 | `2`       | mcpscore could not connect to the server                           |
-| `3`       | `--fail-under`, `--fail-under-readiness`, or `[gate]` was not met  |
+| `3`       | `--fail-under`, `--fail-under-readiness`, `--fail-on`, or `[gate]` was not met |
 | `4`       | A `--smoke` check failed (`3` wins when both fail)                 |
 
 ## What the score measures

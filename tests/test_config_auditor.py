@@ -226,6 +226,58 @@ def test_no_gate_means_no_failures_and_no_gate_block():
     assert "gate" not in auditor.get_audit_report()["config"]
 
 
+def test_blocking_failures_list_counted_high_and_critical_failures_most_severe_first():
+    rules = [
+        make_rule("high_fail", RuleSeverity.HIGH, passed=False),
+        make_rule("crit_fail", RuleSeverity.CRITICAL, passed=False),
+        make_rule("crit_pass", RuleSeverity.CRITICAL, passed=True),
+        make_rule("medium_fail", RuleSeverity.MEDIUM, passed=False),
+    ]
+
+    report = run(rules).get_audit_report()
+
+    assert report["blocking_failures"] == [
+        {"rule_id": "crit_fail", "rule_name": "crit_fail", "severity": "CRITICAL"},
+        {"rule_id": "high_fail", "rule_name": "high_fail", "severity": "HIGH"},
+    ]
+
+
+def test_blocking_failures_follow_reranking_and_readiness_promotion():
+    rules = [
+        make_rule("promoted", RuleSeverity.LOW, passed=False),
+        make_rule("demoted", RuleSeverity.CRITICAL, passed=False),
+        make_rule("ready", RuleSeverity.HIGH, passed=False, group_name=READINESS_GROUP),
+    ]
+    cfg = config(promoted=RuleSeverity.HIGH, demoted=RuleSeverity.MEDIUM)
+
+    legacy = run(rules, cfg, era=Era.LEGACY).get_audit_report()["blocking_failures"]
+    modern = run(rules, cfg, era=Era.MODERN).get_audit_report()["blocking_failures"]
+
+    assert [item["rule_id"] for item in legacy] == ["promoted"]
+    assert [item["rule_id"] for item in modern] == ["promoted", "ready"]
+
+
+def test_no_blocking_failures_is_an_empty_list():
+    assert run([make_rule("low_fail", RuleSeverity.LOW, passed=False)]).get_audit_report()["blocking_failures"] == []
+
+
+def test_the_report_side_gate_agrees_with_the_auditor():
+    from mcpscore.cli import failed_rule_ids
+
+    rules = [
+        make_rule("crit_fail", RuleSeverity.CRITICAL, passed=False),
+        make_rule("medium_fail", RuleSeverity.MEDIUM, passed=False),
+        make_rule("reranked", RuleSeverity.LOW, passed=False),
+        make_rule("ready", RuleSeverity.HIGH, passed=False, group_name=READINESS_GROUP),
+    ]
+    for era in (Era.LEGACY, Era.MODERN):
+        auditor = run(rules, config(reranked=RuleSeverity.CRITICAL), era=era)
+        report = auditor.get_audit_report()
+        for threshold in RuleSeverity:
+            expected = [res.rule_id for res in auditor.failed_at_or_above(threshold)]
+            assert failed_rule_ids(report, threshold) == expected, (era, threshold)
+
+
 # --- report block -------------------------------------------------------------
 
 

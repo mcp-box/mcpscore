@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--fail-on SEVERITY` exits 3 when any failed rule counted in the score is
+  at or above `critical`, `high`, `medium` or `low`, whatever the score, so
+  a server that clears `--fail-under` with a failed HIGH rule still fails
+  the build. It is the flag form of `[gate] fail_on` and works with or
+  without a configuration file. A partial audit is judged on the checks
+  that ran, and the gate line says so.
+- Every run lists its failed HIGH and CRITICAL rules in a "Blocking
+  failures" block above the score line, and `--json` carries them as
+  `blocking_failures` (rule id, name and severity, most severe first). Only
+  rules counted in the score are listed.
+
 - `--junit FILE` writes the audit as JUnit XML, so GitLab, Jenkins, Azure
   Pipelines and GitHub test-report actions list each rule as a test case.
   Each rule group is a test suite; a failed rule is a failure typed by its
