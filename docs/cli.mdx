@@ -238,7 +238,7 @@ Docs: https://docs.mcpscore.dev/rules#security</failure>
 | Failed | `<failure>` with `type` set to the severity, and the message, suggested fix, basis and docs link as its text |
 | Skipped | `<skipped>` with the reason: not applicable, not enough data, turned off by configuration, or needs the 2026-07-28 lifecycle |
 | Failed readiness rule not counted in the score | `<skipped>` with the finding, so the test report does not fail on something the score does not count |
-| `--smoke` check | One case per check and tool in a `smoke` suite, named `check_id[tool]` |
+| `--smoke` check | One case per observation in a `smoke` suite, named `check_id[tool]`, or `check_id[tool-operation-vector]` for the boundary checks |
 
 | Property | Value |
 |---|---|

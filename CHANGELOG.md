@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credentials or a command's arguments, and it is written before the gates
   run.
 
+### Changed
+
+- SARIF rule descriptions of readiness rules now name the SEP they check,
+  as other rules name their spec section.
+
 ### Fixed
 
 - A server that answers with its own JSON-RPC error -32001, such as

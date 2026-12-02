@@ -205,7 +205,7 @@ def _rule_entry(res: dict, rule: BaseRule | None, *, is_readiness: bool) -> dict
     """SARIF ``reportingDescriptor`` for a rule, from its result and (when registered) the rule itself."""
     rule_id = res["rule_id"]
     group = rule.group_name if rule is not None else ("readiness" if is_readiness else "default")
-    basis = (res.get("details") or {}).get("basis") or (rule.basis if rule is not None else None)
+    basis = finding_basis(res, rule)
     # GitHub lists shortDescription.text, fullDescription.text and help.text
     # as required for a rule (its SARIF support tables), so every entry
     # carries all three; the basis, when the rule declares one, extends the
@@ -259,6 +259,17 @@ def _result_entry(res: dict, rule_index: int, shown: str, *, is_readiness: bool,
             "counted_in_score": not informative,
         },
     }
+
+
+def finding_basis(res: dict, rule: BaseRule | None) -> str | None:
+    """Return the citation for a result: its ``basis``, the rule's ``basis``, or a readiness result's ``sep``.
+
+    Readiness rules cite a SEP in ``details["sep"]`` and leave ``basis`` unset.
+    Only the citation is read; the rest of ``details`` stays out of exports.
+    """
+    details = res.get("details") or {}
+    basis = details.get("basis") or (rule.basis if rule is not None else None) or details.get("sep")
+    return str(basis) if basis else None
 
 
 def fingerprint(rule_id: str, shown: str) -> str:

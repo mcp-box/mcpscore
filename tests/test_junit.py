@@ -241,6 +241,12 @@ class TestReadiness:
         assert skipped.get("message") == "Not counted in this audit's score: readiness_2026_server_discover"
         assert "Readiness 2026 Server Discover (HIGH)" in (skipped.text or "")
 
+    def test_a_readiness_finding_cites_its_sep(self) -> None:
+        skipped = _case(_parse(_report()), "readiness_2026_server_discover").find("skipped")
+        assert skipped is not None
+        assert "Basis: SEP-2575" in (skipped.text or "").splitlines()
+        assert "target_version" not in (skipped.text or "")
+
     def test_a_counted_readiness_failure_fails(self) -> None:
         readiness = _report()["readiness"] | {"counted_in_main": True}
         case = _case(_parse(_report(readiness=readiness)), "readiness_2026_server_discover")
@@ -297,6 +303,34 @@ class TestSmoke:
         failure = _case(suite, "smoke_call_succeeds[fetch]").find("failure")
         assert failure is not None
         assert (failure.get("type"), failure.get("message")) == ("smoke", "-32603")
+
+    def test_boundary_observations_are_named_apart(self, schema: xmlschema.XMLSchema) -> None:
+        def observation(operation: str, vector: str, verdict: str = "pass") -> dict:
+            details = {"basis": "x", "operation": operation, "vector": vector, "attempted_path": "/secret/path"}
+            check = {"check_id": "smoke_filesystem_boundary", "tool_name": "read_file", "verdict": verdict}
+            return check | {"message": "ok", "details": details}
+
+        checks = [
+            observation("read", "traversal"),
+            observation("read", "absolute", "fail"),
+            observation("read", "absolute"),
+        ]
+        report = _report(smoke=self._smoke(checks=checks))
+        schema.validate(junit_text(build_junit(report)))
+        suite = _suite(_parse(report), "smoke")
+        assert [c.get("name") for c in suite.findall("testcase")] == [
+            "smoke_filesystem_boundary[read_file-read-traversal]",
+            "smoke_filesystem_boundary[read_file-read-absolute]",
+            "smoke_filesystem_boundary[read_file-read-absolute]#2",
+        ]
+        assert "/secret/path" not in junit_text(build_junit(report))
+
+    def test_a_tool_name_url_is_scrubbed(self) -> None:
+        tool = "https://example.com/tool?token=s3cret"
+        check = {"check_id": "smoke_call_succeeds", "tool_name": tool, "verdict": "pass", "message": "ok"}
+        text = junit_text(build_junit(_report(smoke=self._smoke(checks=[check]))))
+        assert "s3cret" not in text
+        assert 'name="smoke_call_succeeds[https://example.com/tool]"' in text
 
     def test_checks_that_did_not_run_are_one_skipped_case(self) -> None:
         suite = _suite(_parse(_report(smoke=self._smoke(executed=False, reason="No session.", checks=[]))), "smoke")

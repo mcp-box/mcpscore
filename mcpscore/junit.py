@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree as ET
 
 from mcpscore.rules import create_all_rules
-from mcpscore.sarif import RULES_URL, display_target, heading_anchor, scrub_urls
+from mcpscore.sarif import RULES_URL, display_target, finding_basis, heading_anchor, scrub_urls
 
 if TYPE_CHECKING:
     from mcpscore.rules.base import BaseRule
@@ -57,9 +57,6 @@ SKIP_MESSAGES: dict[str, str] = {
 
 _STATUS_MARK = re.compile(r"^(?:❌|✅|⚠️?)\s*")
 """The status emoji a rule message opens with; the test panel already shows pass or fail."""
-
-_XML_INVALID = re.compile("[^\t\n\r\x20-퟿-�\U00010000-\U0010ffff]")
-"""Characters outside XML 1.0's ``Char`` production; ElementTree would write them and break the file."""
 
 
 def build_junit(report: dict, *, command: bool = False) -> ET.Element:
@@ -173,7 +170,7 @@ def _finding_text(res: dict, group: str, catalog: dict[str, BaseRule]) -> str:
     hint = res.get("suggested_fix")
     if isinstance(hint, str) and hint.strip():
         lines.append("Suggested fix: " + scrub_urls(hint.strip()))
-    basis = (res.get("details") or {}).get("basis") or (rule.basis if rule is not None else None)
+    basis = finding_basis(res, rule)
     if basis:
         lines.append(f"Basis: {scrub_urls(str(basis))}")
     lines.append(f"Docs: {RULES_URL}#{heading_anchor(group)}")
@@ -192,9 +189,12 @@ def _smoke_cases(smoke: dict) -> list[ET.Element]:
         _child(case, "skipped", message=scrub_urls(str(smoke.get("reason") or "Smoke checks did not run.")))
         return [case]
     cases: list[ET.Element] = []
+    seen: dict[str, int] = {}
     for check in smoke.get("checks", []):
-        tool = check.get("tool_name")
-        name = f"{check['check_id']}[{tool}]" if tool else str(check["check_id"])
+        name = _smoke_name(check)
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] > 1:
+            name = f"{name}#{seen[name]}"
         case = _case(name, SMOKE_SUITE)
         message = scrub_urls(str(check.get("message", "")))
         if check.get("verdict") == "fail":
@@ -203,6 +203,18 @@ def _smoke_cases(smoke: dict) -> list[ET.Element]:
             _child(case, "skipped", message=message)
         cases.append(case)
     return cases
+
+
+def _smoke_name(check: dict) -> str:
+    """Name a smoke case ``check_id[tool-operation-vector]``, from the labels that set one observation apart.
+
+    Boundary checks record several observations per tool, told apart by ``operation`` and ``vector``.
+    The tool name is the server's text, so its URLs are scrubbed like any message.
+    """
+    details = check.get("details") or {}
+    labels = [check.get("tool_name"), details.get("operation"), details.get("vector")]
+    shown = [scrub_urls(str(label)) for label in labels if label]
+    return f"{check['check_id']}[{'-'.join(shown)}]" if shown else str(check["check_id"])
 
 
 def _suite(group: str, cases: list[ET.Element], properties: list[tuple[str, str]], *, timestamp: Any) -> ET.Element:
@@ -242,4 +254,9 @@ def _child(case: ET.Element, tag: str, *, message: str, kind: str | None = None,
 
 def _xml_safe(text: str) -> str:
     """Return *text* with every character XML 1.0 cannot carry replaced by U+FFFD."""
-    return _XML_INVALID.sub("�", text)
+    return "".join(char if _xml_char(ord(char)) else "\ufffd" for char in text)
+
+
+def _xml_char(code: int) -> bool:
+    """Whether a code point is in XML 1.0's ``Char`` production; ElementTree writes any other and breaks the file."""
+    return code in (0x9, 0xA, 0xD) or 0x20 <= code <= 0xD7FF or 0xE000 <= code <= 0xFFFD or 0x10000 <= code <= 0x10FFFF
