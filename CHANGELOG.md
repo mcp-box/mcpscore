@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.35.0] - 2026-12-02
+
+mcpscore now fits CI test reports and severity gates. `--junit FILE` writes
+the audit as JUnit XML, so GitLab, Jenkins and Azure list each rule as a test
+case, and `--fail-on high` fails the build on a failed HIGH or CRITICAL rule
+whatever the score; every run lists those rules as "Blocking failures" above
+the score. Servers that answer with their own -32001 error are no longer
+reported as timing out. No rule was added; the only scores that can move are
+those of servers that answer with -32001, whose Skills and Apps checks are
+now judged instead of skipped.
+
 ### Added
 
 - `--fail-on SEVERITY` exits 3 when any failed rule counted in the score is
@@ -20,7 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failures" block above the score line, and `--json` carries them as
   `blocking_failures` (rule id, name and severity, most severe first). Only
   rules counted in the score are listed.
-
 - `--junit FILE` writes the audit as JUnit XML, so GitLab, Jenkins, Azure
   Pipelines and GitHub test-report actions list each rule as a test case.
   Each rule group is a test suite; a failed rule is a failure typed by its
@@ -34,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dependencies refreshed: `cryptography` 51.0.0, `httpx2` and `httpcore2`
+  2.17.0, `opentelemetry-api` 1.45.3, `sse-starlette` 3.7.1 and `uvicorn`
+  0.55.0. The `mcp` pin stays at 2.3.0, the latest release.
 - SARIF rule descriptions of readiness rules now name the SEP they check,
   as other rules name their spec section.
 
@@ -2781,7 +2794,8 @@ declared is graded.
 - Transport rule: SSE transport support detection.
 - Tools rules: unique names and valid name format checks.
 
-[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.34.1...HEAD
+[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.35.0...HEAD
+[1.35.0]: https://github.com/mcp-box/mcpscore/compare/v1.34.1...v1.35.0
 [1.34.1]: https://github.com/mcp-box/mcpscore/compare/v1.34.0...v1.34.1
 [1.34.0]: https://github.com/mcp-box/mcpscore/compare/v1.33.0...v1.34.0
 [1.33.0]: https://github.com/mcp-box/mcpscore/compare/v1.32.0...v1.33.0
