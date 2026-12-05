@@ -54,8 +54,10 @@ summary needs no token at all. The report looks like this:
 ```
 
 Every failed check is listed by `rule_id`, so a fix is one lookup in the
-[rules reference](/rules) away. With mcpscore 1.35.0 or later, any failed HIGH
-or CRITICAL rule is also listed above the severity table:
+[rules reference](/rules) away. With mcpscore 1.35.0 or later, the failed HIGH
+and CRITICAL rules that count toward the score are also listed above the
+severity table. A failed readiness rule the score does not count, as on a
+legacy server, stays in the list of failed checks only:
 
 ```markdown
 **Blocking failures:** 1 failed rule at HIGH or above: `security_origin_validation` (HIGH)
