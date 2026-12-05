@@ -54,7 +54,12 @@ summary needs no token at all. The report looks like this:
 ```
 
 Every failed check is listed by `rule_id`, so a fix is one lookup in the
-[rules reference](/rules) away.
+[rules reference](/rules) away. With mcpscore 1.35.0 or later, any failed HIGH
+or CRITICAL rule is also listed above the severity table:
+
+```markdown
+**Blocking failures:** 1 failed rule at HIGH or above: `security_origin_validation` (HIGH)
+```
 
 ## Set it up step by step
 
@@ -216,6 +221,32 @@ A `[gate]` failure fails the job with the rule named:
 ::error::mcpscore [gate] fail_on = HIGH: failed rule(s) security_origin_validation
 ```
 
+### Fail on a severity
+
+A score of 89% can still hide a failed HIGH rule. Set `fail-on` and the job
+also fails on any failed rule at or above that severity, whatever the score:
+
+```yaml highlight={5}
+- uses: mcp-box/mcpscore-action@v1
+  with:
+    target: https://mcp.deepwiki.com/mcp
+    min-score: 80
+    fail-on: high
+```
+
+```text
+mcpscore: 153/172 (89%), era dual-era
+::error::mcpscore --fail-on high: 1 failed rule at or above HIGH: security_origin_validation
+```
+
+`fail-on` takes `critical`, `high`, `medium` or `low` and passes the CLI's
+[`--fail-on`](/cli#fail-on-a-severity), so it judges the same rules: those
+counted in the score, at the severity `mcpscore.toml` gives them. On a
+partial audit it judges the checks that ran, and the error line says so. It
+is the input form of `[gate] fail_on` above; when both are set, both are
+checked. Needs action v1.4.0 and mcpscore 1.35.0 or later, which `@v1` and
+the default `version` give you.
+
 ### Also require readiness for MCP 2026-07-28
 
 ```yaml highlight={5}
@@ -280,6 +311,31 @@ codeql/upload-sarif action is allowed per job per tool/category". Severity
 mapping and what the file shows of the target are on the
 [CLI reference](/cli#sarif-for-github-code-scanning).
 
+### Keep the results as JUnit XML
+
+Set `junit-path` and the action writes every rule as a JUnit XML test case,
+named by its `rule_id`. Keep the file with the run as an artifact, or hand
+it to any step that reads JUnit XML:
+
+```yaml highlight={5,6-11}
+- uses: mcp-box/mcpscore-action@v1
+  with:
+    target: https://your-server.example/mcp
+    min-score: 80
+    junit-path: mcpscore.xml
+- uses: actions/upload-artifact@v4
+  # A failed gate still wrote the file; a connection failure did not.
+  if: ${{ !cancelled() && hashFiles('mcpscore.xml') != '' }}
+  with:
+    name: mcpscore-junit
+    path: mcpscore.xml
+```
+
+The file is written before any gate runs, and a failed test case does not
+fail the job; `min-score` and `fail-on` do. Its layout is on the
+[CLI reference](/cli#junit-xml-for-ci-test-reports). Needs action v1.4.0 and
+mcpscore 1.35.0 or later.
+
 ### Smoke-test the tools
 
 For a server you operate, add `--smoke` through `args`. After the audit,
@@ -341,11 +397,13 @@ mcpscore on PyPI. For reproducible runs, pin the action to a commit and
 | `target` | required | Server URL, or a local `.py` or `.js` path |
 | `min-score` | no gate | Fail the job when the main score percentage (0–100) is below this, or when the audit was partial. With a `mcpscore.toml` in the checkout, that is the configured score |
 | `min-readiness` | no gate | Fail the job when the readiness percentage (0–100) is below this. Skipped when readiness was not assessed |
+| `fail-on` | no gate | Fail the job when any failed rule counted in the score is at or above this severity: `critical`, `high`, `medium` or `low`. Needs mcpscore 1.35.0 or later |
 | `comment` | `true` | Post or update the report comment on the pull request |
 | `args` | none | Extra arguments passed to the mcpscore CLI, split on whitespace. Write each as one token, for example `--header=X-Api-Key:$KEY` |
 | `version` | latest | mcpscore release to run, for example `1.35.0` |
 | `report-path` | `mcpscore-report.json` | Where the JSON report is written |
 | `sarif-path` | off | Also write the failed rules as SARIF 2.1.0 to this path, for `upload-sarif`. Needs mcpscore 1.14.0 or later |
+| `junit-path` | off | Also write every rule as a JUnit XML test case to this path. Its own file, not `report-path` or `sarif-path`. Needs mcpscore 1.35.0 or later |
 | `github-token` | `github.token` | Token for the comment. Needs `pull-requests: write` |
 
 ## Outputs
@@ -398,7 +456,14 @@ mcpscore on PyPI. For reproducible runs, pin the action to a commit and
 **``::error::'sarif-path' and a `--sarif` in `args` name two files; keep one (prefer the input)``**
 
 - Cause: the SARIF file was requested twice.
-- Fix: remove `--sarif` from `args` and keep `sarif-path`.
+- Fix: remove `--sarif` from `args` and keep `sarif-path`. The same holds for
+  `junit-path` with `--junit` and `fail-on` with `--fail-on`.
+
+**``::error::'fail-on' needs mcpscore 1.35.0 or later; set `version` to it or leave it empty``**
+
+- Cause: `version` pins an mcpscore release without `--fail-on`. `junit-path`
+  says the same for `--junit`.
+- Fix: set `version` to `1.35.0` or later, or leave it empty for the latest.
 
 ## Recap
 
