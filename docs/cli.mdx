@@ -136,7 +136,8 @@ and CRITICAL rules above the score line, with or without the flag, and
 are judged: readiness rules count when a modern-lifecycle server's score
 includes them, the same as for `--fail-under`. A severity re-ranked in
 `mcpscore.toml` is judged at its new level. Combine `--fail-on` with
-`--fail-under` to gate on both; each failing gate names itself.
+`--fail-under` to gate on both; each failing gate names itself. In the
+GitHub Action it is the [`fail-on` input](/github-action#fail-on-a-severity).
 
 A `2` that says the URL was redirected means mcpscore follows a redirect only
 within the endpoint's origin and with the request unchanged. Audit the URL
@@ -281,7 +282,8 @@ The file is written before the gates run, so a job that fails on
 exit code; the gates do. GitLab and Azure Pipelines only display failed test
 cases, while Jenkins' `junit` step marks the build unstable. The setup for
 each is in
-[GitLab and other CI](/ci-other-platforms#step-6-show-each-rule-in-the-test-report).
+[GitLab and other CI](/ci-other-platforms#step-6-show-each-rule-in-the-test-report);
+in the GitHub Action, set [`junit-path`](/github-action#keep-the-results-as-junit-xml).
 
 ## What's next
 
