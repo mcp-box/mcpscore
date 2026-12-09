@@ -1550,15 +1550,13 @@ _EXAMPLES_INTRO_RE = re.compile(
     r"\s*(?:,\s*)?\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?\s+(?i:the\s+)?"
 )
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
-_OTHER_JOINER_RE = re.compile(r"\s*[+|&]")
-_TOOL_WORD_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
-_UNREAD_ARGUMENTS = frozenset("(\"'`\u201c\u201d\u2018\u2019")
+# A plain word still names a tool when called or followed by "tool": "delete()", "the delete tool".
+_NAMES_A_TOOL_RE = re.compile(r"\(|\s+tools?\b", re.IGNORECASE)
 _OTHER_TOOLS_RE = re.compile(r"\b(?:other|another)\s+(?:mcp\s+)?tools?\b", re.IGNORECASE)
 _BROAD_QUANTIFIER_RE = re.compile(r"\b(?:any|every|all)\b", re.IGNORECASE)
 # "e.g." and "i.e." end with a period but do not end a sentence.
 _ABBREVIATION_RE = re.compile(r"(?<![\w.])(?:e\.g|i\.e)\.$", re.IGNORECASE)
 _EXAMPLE_NAME_RE = re.compile(rf"(?:{_TOOL_NAME})")
-_EXAMPLE_SEPARATOR_RE = re.compile(r"(?:\s+(?i:tools?)\b)?(?:\s*,\s*(?i:(?:and|or)\s+)?|\s+(?i:and|or)\s+)(?i:the\s+)?")
 _NAME_JOINERS_RE = re.compile(r"[_./]+")
 # MCP 2025-11-25 Tools §Tool Names: the allowed characters, with at least one letter.
 _BACKTICKED_TOOL_RE = re.compile(r"[A-Za-z0-9_./-]*[A-Za-z][A-Za-z0-9_./-]*")
@@ -2302,54 +2300,30 @@ def _is_listed(name: str, listed: frozenset[str]) -> bool:
 
 
 def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -> bool:
-    """Whether "other tools" ending at *end* is followed by example names that are all *listed*.
+    """Whether "other tools" ending at *end* is followed by examples and every tool the sentence then names is listed.
 
-    "Try other tools like `search_files`" points at this server's own tools when the server lists every name. A list
-    that cannot be read to its end (a quoted name, an unclosed call) is not taken as listed.
+    "Try other tools like `search_files`" points at this server's own tools when the server lists every name. The
+    first example must be a listed name. After it, every name in backticks, every code-shaped name and every plain word
+    written as a call or followed by "tool" must be listed too; other plain words are prose. No list structure is
+    read, so no separator can hide a name.
     """
     if listed is None:
         return False
     intro = _EXAMPLES_INTRO_RE.match(sentence, end)
     if intro is None:
         return False
-    position, first = intro.end(), True
-    while True:
-        match = _EXAMPLE_NAME_RE.match(sentence, position)
-        if match is None:
+    first = _EXAMPLE_NAME_RE.match(sentence, intro.end())
+    if first is None or _unlisted_example(first, listed):
+        return False
+    for match in _EXAMPLE_NAME_RE.finditer(sentence, first.end()):
+        names_a_tool = (
+            match["ticked"] is not None
+            or _code_shaped(match["bare"]) is not None
+            or _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None
+        )
+        if names_a_tool and _unlisted_example(match, listed):
             return False
-        after = _past_call(sentence, match)
-        if after is None:
-            return False
-        separator = _EXAMPLE_SEPARATOR_RE.match(sentence, after)
-        if _unlisted_example(match, listed):
-            # After the first name, a plain word that no further name follows ends the list:
-            # "like `search_files`, then summarize".
-            # "the delete tool" names a tool even in a plain word.
-            plain = (
-                match["bare"] is not None
-                and after == match.end()
-                and _code_shaped(match["bare"]) is None
-                and _TOOL_WORD_RE.match(sentence, after) is None
-            )
-            return not first and plain and separator is None
-        if separator is None:
-            # A joiner the list is not read through ("search_files + send_email") leaves names unchecked.
-            return _OTHER_JOINER_RE.match(sentence, after) is None
-        position, first = separator.end(), False
-
-
-def _past_call(sentence: str, match: re.Match[str]) -> int | None:
-    """Return where an example name ends, past a bare call's arguments (``search_files(query)``).
-
-    None when the arguments are unclosed or hold a nested call or a quote, which are not read.
-    """
-    end = match.end()
-    if match["bare"] is None or not sentence.startswith("(", end):
-        return end
-    close = sentence.find(")", end)
-    if close < 0 or any(char in _UNREAD_ARGUMENTS for char in sentence[end + 1 : close]):
-        return None
-    return close + 1
+    return True
 
 
 def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
