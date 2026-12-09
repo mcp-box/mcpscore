@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import time
 from typing import Any
+from unittest.mock import patch
 
 from mcp_types import (
     Annotations,
@@ -1792,6 +1793,9 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files(query), send_email.", ["any_tool_directive"]),
         ("Use other tools like search_files(query), list_shared_drives.", []),
         ("Use other tools like search_files(query.", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete().", ["any_tool_directive"]),
+        ("Use other tools like search_files(normalize(query)), send_email.", ["any_tool_directive"]),
+        ('Use other tools like search_files("a)b"), send_email.', ["any_tool_directive"]),
         ("Use other tools like search_files, foo and send_email.", ["any_tool_directive"]),
         ("Use other tools\nlike search_files.", []),
         ("Use other tools, e.g. search_files.", []),
@@ -1805,6 +1809,21 @@ def test_other_tools_named_by_listed_examples(text: str, expected: list[str]) ->
 def test_other_tools_examples_need_the_catalog(text: str) -> None:
     assert cross_tool_classes(text, frozenset({"search"})) == ["any_tool_directive"]
     assert cross_tool_classes(text) == ["any_tool_directive"]
+
+
+def test_sentence_splitting_looks_back_a_bounded_window() -> None:
+    calls = []
+    real = catalog_security._ABBREVIATION_RE
+
+    class Counting:
+        def search(self, text: str, pos: int, endpos: int) -> object:
+            calls.append(endpos - pos)
+            return real.search(text, pos, endpos)
+
+    with patch.object(catalog_security, "_ABBREVIATION_RE", Counting()):
+        cross_tool_classes("x. " * 2000, DRIVE_LISTED)
+    assert calls
+    assert max(calls) <= 4
 
 
 def test_abbreviations_do_not_end_a_sentence() -> None:

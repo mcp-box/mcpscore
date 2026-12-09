@@ -1547,6 +1547,7 @@ _TOOL_REFERENCES = (
 # Examples after "other tools": "other tools like `search_files`", "such as the a_b tool, c_d or e_f". Only "other"
 # and "another" tools qualify: "any other tool like x" still invites any tool, and a tool name says nothing of a server.
 _EXAMPLES_INTRO_RE = re.compile(r"\s*,?\s*\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?\s+(?i:the\s+)?")
+_UNREAD_ARGUMENTS = frozenset("(\"'`\u201c\u201d\u2018\u2019")
 _OTHER_TOOLS_RE = re.compile(r"\b(?:other|another)\s+(?:mcp\s+)?tools?\b", re.IGNORECASE)
 _BROAD_QUANTIFIER_RE = re.compile(r"\b(?:any|every|all)\b", re.IGNORECASE)
 # "e.g." and "i.e." end with a period but do not end a sentence.
@@ -2249,7 +2250,7 @@ def _sentences(
     breaks = [
         (brk.start(), brk.end())
         for brk in _SENTENCE_BREAK_RE.finditer(text)
-        if free(brk.end() - 1) and not _ABBREVIATION_RE.search(text, 0, brk.start())
+        if free(brk.end() - 1) and not _ABBREVIATION_RE.search(text, max(0, brk.start() - 4), brk.start())
     ]
     breaks.extend((block, block) for block in blocks or () if block > 0 and free(block))
     breaks.sort()
@@ -2318,7 +2319,7 @@ def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -
         if _unlisted_example(match, listed):
             # After the first name, a plain word that no further name follows ends the list:
             # "like `search_files`, then summarize".
-            plain = match["bare"] is not None and _code_shaped(match["bare"]) is None
+            plain = match["bare"] is not None and after == match.end() and _code_shaped(match["bare"]) is None
             return not first and plain and separator is None
         if separator is None:
             return True
@@ -2326,12 +2327,17 @@ def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -
 
 
 def _past_call(sentence: str, match: re.Match[str]) -> int | None:
-    """Return where an example name ends, past a bare call's arguments (``search_files(query)``); None if unclosed."""
+    """Return where an example name ends, past a bare call's arguments (``search_files(query)``).
+
+    None when the arguments are unclosed or hold a nested call or a quote, which are not read.
+    """
     end = match.end()
     if match["bare"] is None or not sentence.startswith("(", end):
         return end
     close = sentence.find(")", end)
-    return None if close < 0 else close + 1
+    if close < 0 or any(char in _UNREAD_ARGUMENTS for char in sentence[end + 1 : close]):
+        return None
+    return close + 1
 
 
 def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
