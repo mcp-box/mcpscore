@@ -1549,6 +1549,7 @@ _TOOL_REFERENCES = (
 _EXAMPLES_INTRO_RE = re.compile(
     r"\s*(?:,\s*)?\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?\s+(?i:the\s+)?"
 )
+_SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 _TOOL_WORD_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
 _UNREAD_ARGUMENTS = frozenset("(\"'`\u201c\u201d\u2018\u2019")
 _OTHER_TOOLS_RE = re.compile(r"\b(?:other|another)\s+(?:mcp\s+)?tools?\b", re.IGNORECASE)
@@ -2352,7 +2353,13 @@ def _past_call(sentence: str, match: re.Match[str]) -> int | None:
 def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
     """Whether an example name after "other tools like" is anything but a listed tool name."""
     if match["ticked"] is not None:
-        ticked = match["ticked"].split("(", 1)[0] if match["ticked"].endswith(")") else match["ticked"]
+        ticked = match["ticked"]
+        if "(" in ticked:
+            # Exactly one call: `search_files(query)`, not `search_files(query), send_email(draft)`.
+            call = _SINGLE_CALL_RE.fullmatch(ticked)
+            if call is None:
+                return True
+            ticked = call["callee"]
         return _BACKTICKED_TOOL_RE.fullmatch(ticked) is None or not _is_listed(ticked, listed)
     bare = match["bare"].rstrip("./-")
     return not bare or not _is_listed(bare, listed)
