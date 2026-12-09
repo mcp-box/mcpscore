@@ -30,7 +30,7 @@ from mcpscore.probes import (
     not_applicable_results,
 )
 from mcpscore.rules.tools import ToolsBaseRule
-from mcpscore.spec import Era
+from mcpscore.spec import DRAFT, LATEST, Era
 
 URL = "https://modern.example/mcp"
 
@@ -238,6 +238,31 @@ class TestServerInfoCandidates:
 
     def test_unusable_everywhere_stays_none(self):
         assert self._parse({"_meta": {self.KEY: "not-an-object"}}) is None
+
+
+def _negotiated(supported: object) -> str | None:
+    auditor = MCPAuditor()
+    auditor.audit_data.probes = {
+        PROBE_DISCOVER: ProbeResult(
+            PROBE_DISCOVER, ProbeOutcome.SUPPORTED, {"supported_versions": supported}, payload={"capabilities": {}}
+        )
+    }
+    auditor._populate_from_probe_payloads()
+    return auditor.audit_data.protocol_version
+
+
+@pytest.mark.parametrize(
+    ("supported", "expected"),
+    [
+        (["2025-11-25", "2026-07-28\npercentage=100", "9999-99-99x"], "2025-11-25"),
+        (["2026-07-28", "DRAFT-2026-v1", "z"], "2026-07-28"),
+        (["2025-11-25", 20270101, "2026-07-28"], "2026-07-28"),
+        (["2026-07-28\npercentage=100"], (DRAFT or LATEST).version),
+        ("2026-07-28", (DRAFT or LATEST).version),
+    ],
+)
+def test_negotiated_version_is_the_newest_well_formed_identifier(supported, expected):
+    assert _negotiated(supported) == expected
 
 
 async def _fake_tls(url: str) -> str:

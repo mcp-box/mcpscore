@@ -54,7 +54,7 @@ from mcpscore.probes import (
 )
 from mcpscore.report_evidence import evidence_preview
 from mcpscore.skills import UNOBSERVED_OUTCOMES, size_value
-from mcpscore.spec import DRAFT, LATEST
+from mcpscore.spec import DRAFT, LATEST, is_version_identifier
 
 from .base import (
     READINESS_GROUP,
@@ -250,7 +250,8 @@ class SupportedVersionsReadinessRule(ProbeBackedReadinessRule):
         raw_versions = probe.details.get("supported_versions")
         versions = raw_versions if isinstance(raw_versions, list) else []
         non_strings = [v for v in versions if not isinstance(v, str)]
-        passed = bool(versions) and not non_strings
+        malformed = [v for v in versions if isinstance(v, str) and not is_version_identifier(v)]
+        passed = bool(versions) and not non_strings and not malformed
         if passed:
             message = f"✅ server/discover names {len(versions)} supported version(s): {evidence_preview(versions)}"
         elif raw_versions is None:
@@ -262,10 +263,15 @@ class SupportedVersionsReadinessRule(ProbeBackedReadinessRule):
                 "❌ server/discover returns an empty supportedVersions list — clients choose their "
                 "protocol version from this list, so an empty one makes version selection impossible"
             )
-        else:
+        elif non_strings:
             message = (
                 f"❌ supportedVersions contains {len(non_strings)} non-string entries — the schema "
                 "requires a list of protocol version strings"
+            )
+        else:
+            message = (
+                f"❌ supportedVersions contains {len(malformed)} entries that are not YYYY-MM-DD version "
+                f"identifiers: {evidence_preview(malformed)}"
             )
         return diagnostic_result(
             rule_name=self.rule_name,
@@ -275,19 +281,20 @@ class SupportedVersionsReadinessRule(ProbeBackedReadinessRule):
             details={
                 "sep": "SEP-2575",
                 "schema_field": "DiscoverResult.supportedVersions",
+                "version_format": "YYYY-MM-DD (MCP Versioning)",
                 "target_version": READINESS_TARGET,
                 **probe.details,
                 "supported_versions": versions,
             },
             suggested_fix=(
-                "Return supportedVersions as a non-empty array of protocol-version strings that the "
+                "Return supportedVersions as a non-empty array of YYYY-MM-DD protocol-version strings that the "
                 "server actually supports. Do not advertise revisions without implementing their "
                 "behavior."
             )
             if not passed
             else None,
             audit_data=audit_data,
-            expected={"supportedVersions": "non-empty array of protocol-version strings"},
+            expected={"supportedVersions": "non-empty array of YYYY-MM-DD protocol-version strings"},
         )
 
 
