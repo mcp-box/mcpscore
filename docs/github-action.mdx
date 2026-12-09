@@ -154,20 +154,29 @@ pull request, so give it no write scope: checkout needs `contents: read` and
 nothing else, and the report is in the job summary. Keep the commenting job,
 if you want one, on a remote target that the pull request cannot change.
 
-```yaml highlight={5,7,10-11,13}
+```yaml highlight={3-4,6,8,10-11,13-16}
 jobs:
   audit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest   # GitHub-hosted: a fresh VM per job
+    timeout-minutes: 15
     permissions:
       contents: read         # for actions/checkout; no write scope in a job that runs PR code
     steps:
-      - uses: actions/checkout@v7
-      - uses: mcp-box/mcpscore-action@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # keep the checkout token out of .git/config
+      - uses: mcp-box/mcpscore-action@fe1ad730b9fecdacb9dfcfe7a9fac00ae98d9d74  # v1.4.0
         with:
           target: ./server.py
           min-score: 85
           comment: false     # read the job summary instead
+          github-token: ""   # needed before v1.4.1, which passes no token when comment is false
 ```
+
+Run pull-request code on GitHub-hosted runners only, never on a persistent
+self-hosted runner, where it can leave something behind for the next job.
+Both actions are pinned to a commit, so a moved tag cannot change what runs
+next to your code.
 
 ### An auth-gated server
 
@@ -345,14 +354,17 @@ mcpscore calls the tools annotated `readOnlyHint: true` and checks their
 answers. A failed check fails the job after the report and comment are
 published:
 
-```yaml highlight={6}
-- uses: actions/checkout@v7
-- uses: mcp-box/mcpscore-action@v1
+```yaml highlight={1,3,8,10}
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, job shaped as above
+  with:
+    persist-credentials: false
+- uses: mcp-box/mcpscore-action@fe1ad730b9fecdacb9dfcfe7a9fac00ae98d9d74  # v1.4.0
   with:
     target: ./server.py
     min-score: 80
     args: --smoke
     comment: false
+    github-token: ""   # needed before v1.4.1
 ```
 
 ```text

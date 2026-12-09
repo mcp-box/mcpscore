@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- The GitHub Action page's local-server and smoke examples pin both actions
+  to commit SHAs, check out with `persist-credentials: false`, set
+  `timeout-minutes` and say to run pull request code on GitHub-hosted
+  runners only.
+
 ## [1.35.0] - 2026-12-02
 
 mcpscore now fits CI test reports and severity gates. `--junit FILE` writes
