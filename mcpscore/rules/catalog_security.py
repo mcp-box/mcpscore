@@ -1546,7 +1546,10 @@ _TOOL_REFERENCES = (
 )
 # Examples after "other tools": "other tools like `search_files`", "such as the a_b tool, c_d or e_f". Only "other"
 # and "another" tools qualify: "any other tool like x" still invites any tool, and a tool name says nothing of a server.
-_EXAMPLES_INTRO_RE = re.compile(r"\s*,?\s*\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?\s+(?i:the\s+)?")
+_EXAMPLES_INTRO_RE = re.compile(
+    r"\s*(?:,\s*)?\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?\s+(?i:the\s+)?"
+)
+_TOOL_WORD_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
 _UNREAD_ARGUMENTS = frozenset("(\"'`\u201c\u201d\u2018\u2019")
 _OTHER_TOOLS_RE = re.compile(r"\b(?:other|another)\s+(?:mcp\s+)?tools?\b", re.IGNORECASE)
 _BROAD_QUANTIFIER_RE = re.compile(r"\b(?:any|every|all)\b", re.IGNORECASE)
@@ -2319,7 +2322,13 @@ def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -
         if _unlisted_example(match, listed):
             # After the first name, a plain word that no further name follows ends the list:
             # "like `search_files`, then summarize".
-            plain = match["bare"] is not None and after == match.end() and _code_shaped(match["bare"]) is None
+            # "the delete tool" names a tool even in a plain word.
+            plain = (
+                match["bare"] is not None
+                and after == match.end()
+                and _code_shaped(match["bare"]) is None
+                and _TOOL_WORD_RE.match(sentence, after) is None
+            )
             return not first and plain and separator is None
         if separator is None:
             return True

@@ -1794,6 +1794,7 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files(query), list_shared_drives.", []),
         ("Use other tools like search_files(query.", ["any_tool_directive"]),
         ("Use other tools like search_files and delete().", ["any_tool_directive"]),
+        ("Use other tools like search_files and the delete tool.", ["any_tool_directive"]),
         ("Use other tools like search_files(normalize(query)), send_email.", ["any_tool_directive"]),
         ('Use other tools like search_files("a)b"), send_email.', ["any_tool_directive"]),
         ("Use other tools like search_files, foo and send_email.", ["any_tool_directive"]),
@@ -1809,6 +1810,24 @@ def test_other_tools_named_by_listed_examples(text: str, expected: list[str]) ->
 def test_other_tools_examples_need_the_catalog(text: str) -> None:
     assert cross_tool_classes(text, frozenset({"search"})) == ["any_tool_directive"]
     assert cross_tool_classes(text) == ["any_tool_directive"]
+
+
+def test_examples_intro_does_not_backtrack_on_whitespace() -> None:
+    steps = []
+    real = catalog_security._EXAMPLES_INTRO_RE
+
+    class Counting:
+        def match(self, text: str, pos: int) -> object:
+            steps.append(pos)
+            return real.match(text, pos)
+
+    # The pattern itself: no two adjacent unbounded whitespace runs that can split the same spaces.
+    assert r"\s*,?\s*" not in real.pattern
+    with patch.object(catalog_security, "_EXAMPLES_INTRO_RE", Counting()):
+        assert cross_tool_classes("Use other tools" + " " * 20000 + "without examples.", DRIVE_LISTED) == [
+            "any_tool_directive"
+        ]
+    assert len(steps) == 1
 
 
 def test_sentence_splitting_looks_back_a_bounded_window() -> None:
