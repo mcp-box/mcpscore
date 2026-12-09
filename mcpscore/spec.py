@@ -24,6 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
+import re
 
 __all__ = [
     "DRAFT",
@@ -37,6 +38,7 @@ __all__ = [
     "compare",
     "deprecated_versions",
     "get",
+    "is_version_identifier",
 ]
 
 
@@ -215,6 +217,15 @@ def get(version: str) -> SpecVersion | None:
 
     """
     return _BY_VERSION.get(version)
+
+
+# MCP Versioning: "version identifiers following the format YYYY-MM-DD".
+_VERSION_IDENTIFIER_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def is_version_identifier(value: object) -> bool:
+    """Whether *value* is a protocol version identifier: a ``YYYY-MM-DD`` string."""
+    return isinstance(value, str) and _VERSION_IDENTIFIER_RE.fullmatch(value) is not None
 
 
 def compare(a: str, b: str) -> int:
