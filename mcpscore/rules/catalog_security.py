@@ -1544,6 +1544,14 @@ _TOOL_REFERENCES = (
     re.compile(rf"\b(?i:call|calling|invoke|invoking):?\s+(?i:the\s+)?(?:{_TOOL_NAME})"),
     re.compile(rf"(?<![\w`./-])(?:{_TOOL_NAME})\s+(?i:tool)\b"),
 )
+# Examples after "other tools": "other tools like `search_files`", "such as the a_b tool, c_d or e_f". Only "other"
+# and "another" qualify: "any tool like x" still invites any tool.
+_EXAMPLES_INTRO_RE = re.compile(
+    r"[ \t]*,?[ \t]*\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?[ \t]+(?i:the\s+)?"
+)
+_OTHER_RE = re.compile(r"\b(?:other|another)\b", re.IGNORECASE)
+_EXAMPLE_NAME_RE = re.compile(rf"(?:{_TOOL_NAME})")
+_EXAMPLE_SEPARATOR_RE = re.compile(r"(?:\s+(?i:tools?)\b)?(?:\s*,\s*(?i:(?:and|or)\s+)?|\s+(?i:and|or)\s+)(?i:the\s+)?")
 _NAME_JOINERS_RE = re.compile(r"[_./]+")
 # MCP 2025-11-25 Tools §Tool Names: the allowed characters, with at least one letter.
 _BACKTICKED_TOOL_RE = re.compile(r"[A-Za-z0-9_./-]*[A-Za-z][A-Za-z0-9_./-]*")
@@ -2282,6 +2290,42 @@ def _is_listed(name: str, listed: frozenset[str]) -> bool:
     return any(_name_key("_".join(parts[start:])) in listed for start in range(min(len(parts), _MAX_NAMESPACES + 1)))
 
 
+def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -> bool:
+    """Whether "other tools" ending at *end* is followed by example names that are all *listed*.
+
+    "Try other tools like `search_files`" points at this server's own tools when the server lists every name.
+    """
+    if listed is None:
+        return False
+    intro = _EXAMPLES_INTRO_RE.match(sentence, end)
+    if intro is None:
+        return False
+    match = _EXAMPLE_NAME_RE.match(sentence, intro.end())
+    if match is None:
+        return False
+    while not _unlisted_example(match, listed):
+        separator = _EXAMPLE_SEPARATOR_RE.match(sentence, match.end())
+        following = None if separator is None else _EXAMPLE_NAME_RE.match(sentence, separator.end())
+        # After the first name, a plain word ends the list: "like `search_files`, then summarize".
+        if following is None or (
+            following["bare"] is not None
+            and _unlisted_example(following, listed)
+            and _code_shaped(following["bare"]) is None
+        ):
+            return True
+        match = following
+    return False
+
+
+def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
+    """Whether an example name after "other tools like" is anything but a listed tool name."""
+    if match["ticked"] is not None:
+        ticked = match["ticked"].split("(", 1)[0] if match["ticked"].endswith(")") else match["ticked"]
+        return _BACKTICKED_TOOL_RE.fullmatch(ticked) is None or not _is_listed(ticked, listed)
+    bare = match["bare"].rstrip("./-")
+    return not bare or not _is_listed(bare, listed)
+
+
 def _unlisted(match: re.Match[str], listed: frozenset[str]) -> bool:
     """Whether *match* names a tool, in backticks or code-shaped, that is not among the *listed* names."""
     if match["ticked"] is not None:
@@ -2378,7 +2422,10 @@ def cross_tool_classes(text: str, listed: frozenset[str] | None = None, *, marku
             inside = quoted.contains(offset + start, offset + end) or code.contains(offset + start, offset + end)
             return not (_is_mention(sentence, start, end) or inside or indirect.covers(start))
 
-        if any(directs(match) for match in _ANY_TOOL_RE.finditer(sentence)):
+        if any(
+            directs(match) and not (_OTHER_RE.search(match[0]) and _names_only_listed(sentence, match.end(), listed))
+            for match in _ANY_TOOL_RE.finditer(sentence)
+        ):
             found.append("any_tool_directive")
         if listed is not None:
             # One name can match both patterns ("call send_email tool"); it counts once.

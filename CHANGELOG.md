@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `catalog_cross_tool_directives` no longer fails a server for "try using
+  other tools like `search_files`" when every tool the sentence names is one
+  the server lists. "Other tools" with no names, or naming a tool the server
+  does not list, still fails.
+
 ## [1.35.0] - 2026-12-02
 
 mcpscore now fits CI test reports and severity gates. `--junit FILE` writes

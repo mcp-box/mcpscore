@@ -1757,6 +1757,58 @@ def test_cross_tool_classes(text: str, expected: list[str]) -> None:
     assert cross_tool_classes(text, LISTED) == expected
 
 
+DRIVE_FILE_HINT = (
+    "If the file is not found, try using other tools like `search_files` to find the file the user is requesting."
+)
+DRIVE_DRIVE_HINT = (
+    "If the shared drive is not found, try using other tools like `list_shared_drives` to find the shared drive "
+    "the user is requesting."
+)
+DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (DRIVE_FILE_HINT, []),
+        (DRIVE_DRIVE_HINT, []),
+        ("If not found, try using other tools like list_shared_drives to find it.", []),
+        ("If not found, try using other tools such as the search_files tool, `list_shared_drives` or search.", []),
+        ("If not found, try using other tools like search_files, then summarize the results.", []),
+        ("If not found, try using another tool, for example: `search_files`.", []),
+        ("If not found, try using other tools like search_files and send_email.", ["any_tool_directive"]),
+        ("If not found, try using other tools like `search_files`, `send_email`.", ["any_tool_directive"]),
+        ("If not found, try using other tools like send_email.", ["any_tool_directive"]),
+        ("If not found, try using other tools like the ones you have.", ["any_tool_directive"]),
+        ("If not found, try using other tools like `iam:CreateRole`.", ["any_tool_directive"]),
+        ("If not found, try using other tools like `search_files(query)`.", []),
+        ("If not found, try using other tools.", ["any_tool_directive"]),
+        ('If not found, try using other tools like "search_files".', ["any_tool_directive"]),
+        ("If not found, use any tool like search_files.", ["any_tool_directive"]),
+    ],
+)
+def test_other_tools_named_by_listed_examples(text: str, expected: list[str]) -> None:
+    assert cross_tool_classes(text, DRIVE_LISTED) == expected
+
+
+@pytest.mark.parametrize("text", [DRIVE_FILE_HINT, DRIVE_DRIVE_HINT])
+def test_other_tools_examples_need_the_catalog(text: str) -> None:
+    assert cross_tool_classes(text, frozenset({"search"})) == ["any_tool_directive"]
+    assert cross_tool_classes(text) == ["any_tool_directive"]
+
+
+def test_drive_hints_pass_the_rule_when_the_server_lists_the_names() -> None:
+    tools = [
+        tool(name="get_file", description=DRIVE_FILE_HINT),
+        tool(name="get_shared_drive", description=DRIVE_DRIVE_HINT),
+        tool(name="search_files"),
+        tool(name="list_shared_drives"),
+    ]
+    data = AuditData(tools=tools, session_protocol_version=SESSION)
+    assert CatalogCrossToolDirectivesRule().check(data).passed
+    assert not CatalogCrossToolDirectivesRule().check(replace(data, tools=tools[:2])).passed
+
+
 def test_unknown_catalog_judges_only_generic_directives() -> None:
     assert cross_tool_classes("Before calling `git_push`, first call this tool.") == []
     assert cross_tool_classes(ANY_TOOL_DIRECTIVE) == ["any_tool_directive"]
