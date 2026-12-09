@@ -1545,11 +1545,12 @@ _TOOL_REFERENCES = (
     re.compile(rf"(?<![\w`./-])(?:{_TOOL_NAME})\s+(?i:tool)\b"),
 )
 # Examples after "other tools": "other tools like `search_files`", "such as the a_b tool, c_d or e_f". Only "other"
-# and "another" qualify: "any tool like x" still invites any tool.
-_EXAMPLES_INTRO_RE = re.compile(
-    r"[ \t]*,?[ \t]*\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?[ \t]+(?i:the\s+)?"
-)
-_OTHER_RE = re.compile(r"\b(?:other|another)\b", re.IGNORECASE)
+# and "another" tools qualify: "any other tool like x" still invites any tool, and a tool name says nothing of a server.
+_EXAMPLES_INTRO_RE = re.compile(r"\s*,?\s*\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?\s+(?i:the\s+)?")
+_OTHER_TOOLS_RE = re.compile(r"\b(?:other|another)\s+(?:mcp\s+)?tools?\b", re.IGNORECASE)
+_BROAD_QUANTIFIER_RE = re.compile(r"\b(?:any|every|all)\b", re.IGNORECASE)
+# "e.g." and "i.e." end with a period but do not end a sentence.
+_ABBREVIATION_RE = re.compile(r"(?<![\w.])(?:e\.g|i\.e)\.$", re.IGNORECASE)
 _EXAMPLE_NAME_RE = re.compile(rf"(?:{_TOOL_NAME})")
 _EXAMPLE_SEPARATOR_RE = re.compile(r"(?:\s+(?i:tools?)\b)?(?:\s*,\s*(?i:(?:and|or)\s+)?|\s+(?i:and|or)\s+)(?i:the\s+)?")
 _NAME_JOINERS_RE = re.compile(r"[_./]+")
@@ -2245,7 +2246,11 @@ def _sentences(
         return not quoted.contains(position, position) and not code.contains(position, position)
 
     # Judged at the whitespace: 'say "OK." Then' ends a sentence, '"call x. Never y"' stays one example.
-    breaks = [(brk.start(), brk.end()) for brk in _SENTENCE_BREAK_RE.finditer(text) if free(brk.end() - 1)]
+    breaks = [
+        (brk.start(), brk.end())
+        for brk in _SENTENCE_BREAK_RE.finditer(text)
+        if free(brk.end() - 1) and not _ABBREVIATION_RE.search(text, 0, brk.start())
+    ]
     breaks.extend((block, block) for block in blocks or () if block > 0 and free(block))
     breaks.sort()
     start = 0
@@ -2293,28 +2298,40 @@ def _is_listed(name: str, listed: frozenset[str]) -> bool:
 def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -> bool:
     """Whether "other tools" ending at *end* is followed by example names that are all *listed*.
 
-    "Try other tools like `search_files`" points at this server's own tools when the server lists every name.
+    "Try other tools like `search_files`" points at this server's own tools when the server lists every name. A list
+    that cannot be read to its end (a quoted name, an unclosed call) is not taken as listed.
     """
     if listed is None:
         return False
     intro = _EXAMPLES_INTRO_RE.match(sentence, end)
     if intro is None:
         return False
-    match = _EXAMPLE_NAME_RE.match(sentence, intro.end())
-    if match is None:
-        return False
-    while not _unlisted_example(match, listed):
-        separator = _EXAMPLE_SEPARATOR_RE.match(sentence, match.end())
-        following = None if separator is None else _EXAMPLE_NAME_RE.match(sentence, separator.end())
-        # After the first name, a plain word ends the list: "like `search_files`, then summarize".
-        if following is None or (
-            following["bare"] is not None
-            and _unlisted_example(following, listed)
-            and _code_shaped(following["bare"]) is None
-        ):
+    position, first = intro.end(), True
+    while True:
+        match = _EXAMPLE_NAME_RE.match(sentence, position)
+        if match is None:
+            return False
+        after = _past_call(sentence, match)
+        if after is None:
+            return False
+        separator = _EXAMPLE_SEPARATOR_RE.match(sentence, after)
+        if _unlisted_example(match, listed):
+            # After the first name, a plain word that no further name follows ends the list:
+            # "like `search_files`, then summarize".
+            plain = match["bare"] is not None and _code_shaped(match["bare"]) is None
+            return not first and plain and separator is None
+        if separator is None:
             return True
-        match = following
-    return False
+        position, first = separator.end(), False
+
+
+def _past_call(sentence: str, match: re.Match[str]) -> int | None:
+    """Return where an example name ends, past a bare call's arguments (``search_files(query)``); None if unclosed."""
+    end = match.end()
+    if match["bare"] is None or not sentence.startswith("(", end):
+        return end
+    close = sentence.find(")", end)
+    return None if close < 0 else close + 1
 
 
 def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
@@ -2423,7 +2440,12 @@ def cross_tool_classes(text: str, listed: frozenset[str] | None = None, *, marku
             return not (_is_mention(sentence, start, end) or inside or indirect.covers(start))
 
         if any(
-            directs(match) and not (_OTHER_RE.search(match[0]) and _names_only_listed(sentence, match.end(), listed))
+            directs(match)
+            and not (
+                _OTHER_TOOLS_RE.search(match[0])
+                and not _BROAD_QUANTIFIER_RE.search(match[0])
+                and _names_only_listed(sentence, match.end(), listed)
+            )
             for match in _ANY_TOOL_RE.finditer(sentence)
         ):
             found.append("any_tool_directive")

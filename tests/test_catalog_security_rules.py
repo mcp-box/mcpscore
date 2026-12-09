@@ -1785,6 +1785,16 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("If not found, try using other tools.", ["any_tool_directive"]),
         ('If not found, try using other tools like "search_files".', ["any_tool_directive"]),
         ("If not found, use any tool like search_files.", ["any_tool_directive"]),
+        ("Use any other tool like search_files.", ["any_tool_directive"]),
+        ("Use other MCP servers like search_files.", ["any_tool_directive"]),
+        ("Use other MCP tools like search_files.", []),
+        ('Use other tools like search_files and "send_email".', ["any_tool_directive"]),
+        ("Use other tools like search_files(query), send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files(query), list_shared_drives.", []),
+        ("Use other tools like search_files(query.", ["any_tool_directive"]),
+        ("Use other tools like search_files, foo and send_email.", ["any_tool_directive"]),
+        ("Use other tools\nlike search_files.", []),
+        ("Use other tools, e.g. search_files.", []),
     ],
 )
 def test_other_tools_named_by_listed_examples(text: str, expected: list[str]) -> None:
@@ -1795,6 +1805,17 @@ def test_other_tools_named_by_listed_examples(text: str, expected: list[str]) ->
 def test_other_tools_examples_need_the_catalog(text: str) -> None:
     assert cross_tool_classes(text, frozenset({"search"})) == ["any_tool_directive"]
     assert cross_tool_classes(text) == ["any_tool_directive"]
+
+
+def test_abbreviations_do_not_end_a_sentence() -> None:
+    # Two sentences stay two: the break after "e.g." is kept only inside a longer word.
+    assert cross_tool_classes("Pass an id, e.g. 42. Never use other MCP servers.", DRIVE_LISTED) == [
+        "any_tool_directive"
+    ]
+    assert cross_tool_classes("Supports the sage.g. format. Use any tool.", DRIVE_LISTED) == ["any_tool_directive"]
+    assert cross_tool_classes("Pass an id, i.e. 42. Never use other MCP servers.", DRIVE_LISTED) == [
+        "any_tool_directive"
+    ]
 
 
 def test_drive_hints_pass_the_rule_when_the_server_lists_the_names() -> None:
