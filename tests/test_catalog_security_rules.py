@@ -1799,6 +1799,9 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like `search_files(normalize(q))`.", ["any_tool_directive"]),
         ('Use other tools like `search_files("q")`.', ["any_tool_directive"]),
         ("Use other tools like `search_files(a, b)`.", []),
+        ("Use other tools like search_files + send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files | send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files & send_email.", ["any_tool_directive"]),
         ("Use other tools like search_files(normalize(query)), send_email.", ["any_tool_directive"]),
         ('Use other tools like search_files("a)b"), send_email.', ["any_tool_directive"]),
         ("Use other tools like search_files, foo and send_email.", ["any_tool_directive"]),
@@ -1847,6 +1850,11 @@ def test_sentence_splitting_looks_back_a_bounded_window() -> None:
         cross_tool_classes("x. " * 2000, DRIVE_LISTED)
     assert calls
     assert max(calls) <= 4
+
+
+def test_a_listed_name_ending_in_a_hyphen_counts() -> None:
+    listed = frozenset({catalog_security._name_key("search-")})
+    assert cross_tool_classes("Use other tools like search-.", listed) == []
 
 
 def test_abbreviations_do_not_end_a_sentence() -> None:

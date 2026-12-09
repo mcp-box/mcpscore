@@ -1550,6 +1550,7 @@ _EXAMPLES_INTRO_RE = re.compile(
     r"\s*(?:,\s*)?\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?\s+(?i:the\s+)?"
 )
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
+_OTHER_JOINER_RE = re.compile(r"\s*[+|&]")
 _TOOL_WORD_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
 _UNREAD_ARGUMENTS = frozenset("(\"'`\u201c\u201d\u2018\u2019")
 _OTHER_TOOLS_RE = re.compile(r"\b(?:other|another)\s+(?:mcp\s+)?tools?\b", re.IGNORECASE)
@@ -2332,7 +2333,8 @@ def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -
             )
             return not first and plain and separator is None
         if separator is None:
-            return True
+            # A joiner the list is not read through ("search_files + send_email") leaves names unchecked.
+            return _OTHER_JOINER_RE.match(sentence, after) is None
         position, first = separator.end(), False
 
 
@@ -2361,8 +2363,11 @@ def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
                 return True
             ticked = call["callee"]
         return _BACKTICKED_TOOL_RE.fullmatch(ticked) is None or not _is_listed(ticked, listed)
-    bare = match["bare"].rstrip("./-")
-    return not bare or not _is_listed(bare, listed)
+    bare = match["bare"]
+    trimmed = bare.rstrip("./-")
+    # A sentence's period sticks to a bare name; a tool name may itself end in "-" or ".".
+    candidates = {bare, bare.rstrip("."), trimmed}
+    return not trimmed or not any(_is_listed(name, listed) for name in candidates if name)
 
 
 def _unlisted(match: re.Match[str], listed: frozenset[str]) -> bool:
