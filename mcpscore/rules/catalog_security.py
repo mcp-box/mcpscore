@@ -8,7 +8,7 @@ never repeats a secret or an injected instruction.
 """
 
 from abc import abstractmethod
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -2378,6 +2378,7 @@ class _ExampleScan:
         # Opening parentheses and quote marks: call arguments holding either are not read.
         self.unread = [index for index, char in enumerate(sentence) if char == "(" or char in _QUOTES]
         self.memo: dict[int, bool] = {}
+        self.openers = _opening_marks(sentence)
         # Where a later "other tools like …" phrase puts its first example, which must be a listed name.
         self.first_examples: set[int] = set()
         # A later "other tools like …" is checked on its own; servers, connectors and quantified phrases never are.
@@ -2475,9 +2476,12 @@ class _ExampleScan:
         # Past padding, only a mark that can open counts: not a closing one ('"tips." for').
         opens = not prior or prior.isspace() or prior in "([{,;:"
         padded = opening < match.start()
-        quoted = (
-            before in _QUOTES and not prior.isalnum() and (not padded or (opens and before not in "\u201d\u2019"))
-        ) or (before == "`" and (not prior or prior.isspace() or prior in "([{"))
+        # Past padding, a straight quote or backtick must also open a pair: '` a ` then' does not quote "then".
+        paired = not padded or before in "\u201c\u2018" or opening - 1 in self.openers
+        quoted = paired and (
+            (before in _QUOTES and not prior.isalnum() and (not padded or (opens and before not in "\u201d\u2019")))
+            or (before == "`" and (not prior or prior.isspace() or prior in "([{"))
+        )
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
         abbreviation = match["ticked"] is None and match["bare"].casefold().rstrip(".") in {"e.g", "i.e"}
@@ -2492,6 +2496,38 @@ class _ExampleScan:
             or (not determiner and _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None)
         )
         return names_a_tool and _unlisted_example(match, self.listed)
+
+
+def _opening_marks(text: str) -> set[int]:
+    """Return where each straight quote or backtick run that opens a pair ends.
+
+    Straight quotes pair in turn, by kind; an apostrophe inside a word ("user's") takes no part. A backtick
+    run is closed by the next run of the same length, as in Markdown inline code, and runs between them are literal.
+    """
+    openers: set[int] = set()
+    for mark in "\"'":
+        marks = [
+            i
+            for i, char in enumerate(text)
+            if char == mark
+            and not (mark == "'" and 0 < i < len(text) - 1 and text[i - 1].isalnum() and text[i + 1].isalnum())
+        ]
+        openers.update(marks[0 : len(marks) - 1 : 2])
+    runs = [found.span() for found in re.finditer(r"`+", text)]
+    by_length: dict[int, list[int]] = {}
+    for index, (start, end) in enumerate(runs):
+        by_length.setdefault(end - start, []).append(index)
+    index = 0
+    while index < len(runs):
+        start, end = runs[index]
+        same = by_length[end - start]
+        later = bisect_right(same, index)
+        if later == len(same):
+            index += 1
+            continue
+        openers.add(end - 1)
+        index = same[later] + 1
+    return openers
 
 
 def _word_before(text: str, end: int) -> tuple[int, str]:
