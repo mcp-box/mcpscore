@@ -1559,8 +1559,8 @@ _OPEN_ENDED_RE = re.compile(
     r"|\b(?:and|or)\s+(?:so\s+(?:on|forth)|(?:any\s+|the\s+)?(?:others|other(?![ \t]+[\w`]))|the\s+like|whatever)\b",
     re.IGNORECASE,
 )
-# "delete ()" is a call as much as "delete()".
-_CALL_OPEN_RE = re.compile(r"[ \t]*\(")
+# "delete()" is a call; so is "delete ()" or "delete (id)", but "files (including archived ones)" is prose.
+_CALL_OPEN_RE = re.compile(r"\(|[ \t]+\((?=[^\s()]*\))")
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
 # Words that come before "tool" without naming one: "this tool", "the same tool", "your MCP tool".
 _NOT_TOOL_NAMES = frozenset(
