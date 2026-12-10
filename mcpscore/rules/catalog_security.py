@@ -1555,7 +1555,8 @@ _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
 # An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.".
 _OPEN_ENDED_RE = re.compile(
     r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
-    r"(?:tools?|servers?|connectors?|integrations?|plugins?|extensions?)\b|\betc\b|\band\s+so\s+on\b",
+    r"(?:tools?|servers?|connectors?|integrations?|plugins?|extensions?)\b|\betc\b"
+    r"|\b(?:and|or)\s+(?:so\s+(?:on|forth)|(?:any\s+|the\s+)?(?:others|other(?![ \t]+[\w`]))|the\s+like|whatever)\b",
     re.IGNORECASE,
 )
 # "delete ()" is a call as much as "delete()".
@@ -2367,6 +2368,8 @@ class _ExampleScan:
         # Opening parentheses and quote marks: call arguments holding either are not read.
         self.unread = [index for index, char in enumerate(sentence) if char == "(" or char in _QUOTES]
         self.memo: dict[int, bool] = {}
+        # Where a later "other tools like …" phrase puts its first example, which must be a listed name.
+        self.first_examples: set[int] = set()
         # A later "other tools like …" is checked on its own; servers, connectors and quantified phrases never are.
         self.open_ended = [
             found.start()
@@ -2375,6 +2378,9 @@ class _ExampleScan:
             or _BROAD_QUANTIFIER_RE.search(found[0])
             or _EXAMPLES_INTRO_RE.match(sentence, found.end()) is None
         ]
+        for found in _OTHER_TOOLS_RE.finditer(sentence):
+            if (intro := _EXAMPLES_INTRO_RE.match(sentence, found.end())) is not None:
+                self.first_examples.add(intro.end())
 
     def names_only_listed(self, end: int) -> bool:
         """Whether the "other tools" phrase ending at *end* is followed by examples that are all listed."""
@@ -2445,6 +2451,7 @@ class _ExampleScan:
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
         names_a_tool = (
             match["ticked"] is not None
+            or match.start() in self.first_examples
             or called
             or quoted
             or _code_shaped(match["bare"]) is not None

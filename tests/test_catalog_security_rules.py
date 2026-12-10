@@ -1825,6 +1825,12 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files or other MCP servers.", ["any_tool_directive"]),
         ("Use other tools like search_files from another server.", ["any_tool_directive"]),
         ("Use other tools like search_files or any connector.", ["any_tool_directive"]),
+        ("Use other tools like search_files and so forth.", ["any_tool_directive"]),
+        ("Use other tools like search_files or any others.", ["any_tool_directive"]),
+        ("Use other tools like search_files or any other.", ["any_tool_directive"]),
+        ("Use other tools like search_files and the like.", ["any_tool_directive"]),
+        ("Use other tools like search_files or other tools like delete.", ["any_tool_directive"]),
+        ("Use other tools like search_files or other tools like search.", []),
         ("Use other tools like search_files or other MCP servers like search_files.", ["any_tool_directive"]),
         ("Use other tools like search_files or other connectors such as search_files.", ["any_tool_directive"]),
         ("Use other tools like search_files to search all shared drives.", []),
@@ -1873,7 +1879,7 @@ def test_examples_intro_does_not_backtrack_on_whitespace() -> None:
         assert cross_tool_classes("Use other tools" + " " * 20000 + "without examples.", DRIVE_LISTED) == [
             "any_tool_directive"
         ]
-    assert len(steps) <= 2  # the directive's examples, and the open-ended check of the same phrase
+    assert len(steps) <= 3  # a constant number of intro checks per phrase, not one per space
 
 
 def test_call_arguments_are_skipped_without_rescanning() -> None:
