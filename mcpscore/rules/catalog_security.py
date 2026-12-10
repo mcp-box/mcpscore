@@ -2453,13 +2453,21 @@ class _ExampleScan:
         if name in _PROTOCOL_METHODS:
             return False  # an MCP method such as tools/list is protocol, not a tool
         called = _CALL_OPEN_RE.match(sentence, match.end()) is not None
-        before = sentence[match.start() - 1] if match.start() > 0 else ""
-        prior = sentence[match.start() - 2] if match.start() > 1 else ""
+        # Look past padding to the opening mark: '" delete"' is quoted too. Only the gap since the previous token is
+        # walked, so the scan stays linear.
+        opening = match.start()
+        while opening > 0 and sentence[opening - 1] in " \t":
+            opening -= 1
+        before = sentence[opening - 1] if opening > 0 else ""
+        prior = sentence[opening - 2] if opening > 1 else ""
         # An apostrophe inside a word ("user's", "don't") opens no quote. An opening backtick the name pattern could
         # not read whole ("`delete ()`") still marks code; a closing one ("`search_files`.") does not.
-        quoted = (before in _QUOTES and not prior.isalnum()) or (
-            before == "`" and (not prior or prior.isspace() or prior in "([{")
-        )
+        # Past padding, only a mark that can open counts: not a closing one ('"tips." for').
+        opens = not prior or prior.isspace() or prior in "([{,;:"
+        padded = opening < match.start()
+        quoted = (
+            before in _QUOTES and not prior.isalnum() and (not padded or (opens and before not in "\u201d\u2019"))
+        ) or (before == "`" and (not prior or prior.isspace() or prior in "([{"))
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
         abbreviation = match["ticked"] is None and match["bare"].casefold().rstrip(".") in {"e.g", "i.e"}
