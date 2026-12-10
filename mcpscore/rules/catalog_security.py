@@ -1555,7 +1555,9 @@ _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
 # An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.".
 _OPEN_ENDED_RE = re.compile(
     r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
-    r"(?:tools?|servers?|connectors?|integrations?|plugins?|extensions?)\b|\betc\b"
+    r"(?:tools?|servers?|connectors?|integrations?|plugins?|extensions?)\b"
+    # "etc" as prose, not "/etc" or a `etc` name.
+    r"|(?<![\w`/.-])etc\b(?![\w`/-])"
     r"|\b(?:and|or)\s+(?:so\s+(?:on|forth)|(?:any\s+|the\s+)?(?:others|other(?![ \t]+[\w`]))|the\s+like|whatever)\b",
     re.IGNORECASE,
 )
@@ -2460,12 +2462,13 @@ class _ExampleScan:
         )
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
+        abbreviation = match["ticked"] is None and match["bare"].casefold().rstrip(".") in {"e.g", "i.e"}
         names_a_tool = (
             match["ticked"] is not None
             or match.start() in self.first_examples
             or called
             or quoted
-            or _code_shaped(match["bare"]) is not None
+            or (not abbreviation and _code_shaped(match["bare"]) is not None)
             or (not determiner and _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None)
         )
         return names_a_tool and _unlisted_example(match, self.listed)

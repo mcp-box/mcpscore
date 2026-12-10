@@ -1829,6 +1829,10 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files or any other tool.", ["any_tool_directive"]),
         ("Use other tools like search_files, or every MCP tool.", ["any_tool_directive"]),
         ("Use other tools like search_files, etc.", ["any_tool_directive"]),
+        ("Use other tools like search_files to find configuration files in /etc.", []),
+        ("Use other tools like search_files to find files, e.g. by name.", []),
+        ("Use other tools like search_files to find files, i.e. documents.", []),
+        ('Use other tools like search_files or "e.g." for the example tool.', ["any_tool_directive"]),
         ("Use other tools like search_files and so on.", ["any_tool_directive"]),
         ("Use other tools like search_files to list all files.", []),
         ("Use other tools like search_files or other MCP servers.", ["any_tool_directive"]),
@@ -1866,6 +1870,10 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
 )
 def test_other_tools_named_by_listed_examples(text: str, expected: list[str]) -> None:
     assert cross_tool_classes(text, DRIVE_LISTED) == expected
+
+
+def test_a_listed_tool_named_etc_is_not_open_ended() -> None:
+    assert cross_tool_classes("Use other tools like search_files and `etc`.", {"search_files", "etc"}) == []
 
 
 @pytest.mark.parametrize("text", [DRIVE_FILE_HINT, DRIVE_DRIVE_HINT])
