@@ -1552,6 +1552,8 @@ _EXAMPLES_INTRO_RE = re.compile(
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 # A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
 _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
+# "delete ()" is a call as much as "delete()".
+_CALL_OPEN_RE = re.compile(r"[ \t]*\(")
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
 # Words that come before "tool" without naming one: "this tool", "the same tool", "your MCP tool".
 _NOT_TOOL_NAMES = frozenset(
@@ -2397,8 +2399,10 @@ class _ExampleScan:
         are not read. Positions come from lists built once per sentence, so each lookup is logarithmic.
         """
         end = match.end()
-        if match["bare"] is None or not self.sentence.startswith("(", end):
+        call = _CALL_OPEN_RE.match(self.sentence, end) if match["bare"] is not None else None
+        if call is None:
             return end
+        end = call.end() - 1
         index = bisect_left(self.closes, end)
         if index == len(self.closes):
             return None
@@ -2413,12 +2417,13 @@ class _ExampleScan:
         name = match["ticked"] if match["ticked"] is not None else match["bare"].rstrip(".")
         if name in _PROTOCOL_METHODS:
             return False  # an MCP method such as tools/list is protocol, not a tool
-        called = sentence.startswith("(", match.end())
-        # An apostrophe inside a word ("user's", "don't") opens no quote.
-        quoted = (
-            match.start() > 0
-            and sentence[match.start() - 1] in _QUOTES
-            and not (match.start() > 1 and sentence[match.start() - 2].isalnum())
+        called = _CALL_OPEN_RE.match(sentence, match.end()) is not None
+        before = sentence[match.start() - 1] if match.start() > 0 else ""
+        prior = sentence[match.start() - 2] if match.start() > 1 else ""
+        # An apostrophe inside a word ("user's", "don't") opens no quote. An opening backtick the name pattern could
+        # not read whole ("`delete ()`") still marks code; a closing one ("`search_files`.") does not.
+        quoted = (before in _QUOTES and not prior.isalnum()) or (
+            before == "`" and (not prior or prior.isspace() or prior in "([{")
         )
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
