@@ -1552,6 +1552,11 @@ _EXAMPLES_INTRO_RE = re.compile(
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 # A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
 _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
+# An open-ended alternative after the examples: "search_files or any other tool", "search_files, etc.".
+_OPEN_ENDED_RE = re.compile(
+    r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?tools?\b|\betc\b|\band\s+so\s+on\b",
+    re.IGNORECASE,
+)
 # "delete ()" is a call as much as "delete()".
 _CALL_OPEN_RE = re.compile(r"[ \t]*\(")
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
@@ -2361,6 +2366,12 @@ class _ExampleScan:
         # Opening parentheses and quote marks: call arguments holding either are not read.
         self.unread = [index for index, char in enumerate(sentence) if char == "(" or char in _QUOTES]
         self.memo: dict[int, bool] = {}
+        # A later "other tools like …" is checked on its own; one with "any"/"every"/"all" never qualifies.
+        self.open_ended = [
+            found.start()
+            for found in _OPEN_ENDED_RE.finditer(sentence)
+            if _BROAD_QUANTIFIER_RE.search(found[0]) or _EXAMPLES_INTRO_RE.match(sentence, found.end()) is None
+        ]
 
     def names_only_listed(self, end: int) -> bool:
         """Whether the "other tools" phrase ending at *end* is followed by examples that are all listed."""
@@ -2370,6 +2381,8 @@ class _ExampleScan:
         first = _EXAMPLE_NAME_RE.match(self.sentence, intro.end())
         if first is None or _unlisted_example(first, self.listed):
             return False
+        if bisect_left(self.open_ended, first.end()) < len(self.open_ended):
+            return False  # the examples are not the whole list
         after = self._past_arguments(first)
         return after is not None and self._listed_from(after)
 

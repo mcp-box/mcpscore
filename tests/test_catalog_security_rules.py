@@ -1817,6 +1817,12 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files-.", ["any_tool_directive"]),
         ("Use other tools like search_files(send_email()).", ["any_tool_directive"]),
         ("Use other tools like search_files and delete ().", ["any_tool_directive"]),
+        ("Use other tools like search_files or any other tool.", ["any_tool_directive"]),
+        ("Use other tools like search_files, or every MCP tool.", ["any_tool_directive"]),
+        ("Use other tools like search_files, etc.", ["any_tool_directive"]),
+        ("Use other tools like search_files and so on.", ["any_tool_directive"]),
+        ("Use other tools like search_files to list all files.", []),
+        ("Use other tools like search_files or any other tool like delete.", ["any_tool_directive"]),
         ("Use other tools like search_files and `delete ()`.", ["any_tool_directive"]),
         ("Use other tools like search_files (query).", []),
         ("Use other tools like search_files (send_email()).", ["any_tool_directive"]),
@@ -1861,7 +1867,7 @@ def test_examples_intro_does_not_backtrack_on_whitespace() -> None:
         assert cross_tool_classes("Use other tools" + " " * 20000 + "without examples.", DRIVE_LISTED) == [
             "any_tool_directive"
         ]
-    assert len(steps) == 1
+    assert len(steps) <= 2  # the directive's examples, and the open-ended check of the same phrase
 
 
 def test_call_arguments_are_skipped_without_rescanning() -> None:
