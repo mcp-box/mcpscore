@@ -3,6 +3,7 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import time
 from typing import Any
 from unittest.mock import patch
@@ -1806,6 +1807,12 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files and/or send_email.", ["any_tool_directive"]),
         ("Use other tools like search_files, see the guide, then send_email.", ["any_tool_directive"]),
         ("Use other tools like search_files, then summarize with `list_shared_drives`.", []),
+        ('Use other tools like search_files and "delete".', ["any_tool_directive"]),
+        ("Use other tools like search_files and \u201cdelete\u201d.", ["any_tool_directive"]),
+        ("Use other tools like search_files(file_id).", []),
+        ("Use other tools like search_files(file_id) or send_email(draft).", ["any_tool_directive"]),
+        ("Use other tools like search_files to find files for this tool.", []),
+        ("Use other tools like search_files, the same tool your MCP tool uses.", []),
         ("Use other tools like search_files(normalize(query)), send_email.", ["any_tool_directive"]),
         ('Use other tools like search_files("a)b"), send_email.', ["any_tool_directive"]),
         ("Use other tools like search_files, foo and send_email.", ["any_tool_directive"]),
@@ -1839,6 +1846,20 @@ def test_examples_intro_does_not_backtrack_on_whitespace() -> None:
             "any_tool_directive"
         ]
     assert len(steps) == 1
+
+
+def test_call_arguments_are_skipped_without_rescanning() -> None:
+    scanned = []
+    real = catalog_security._past_arguments
+
+    def counting(sentence: str, match: re.Match[str], closes: list[int]) -> int:
+        scanned.append(match.end())
+        return real(sentence, match, closes)
+
+    text = "Use other tools like search_files" + " a(" * 5000 + ")."
+    with patch.object(catalog_security, "_past_arguments", counting):
+        assert cross_tool_classes(text, DRIVE_LISTED) == []
+    assert len(scanned) <= 3  # the first name, one skip to the last ")", the period
 
 
 def test_sentence_splitting_looks_back_a_bounded_window() -> None:

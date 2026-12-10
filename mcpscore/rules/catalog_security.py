@@ -1550,8 +1550,43 @@ _EXAMPLES_INTRO_RE = re.compile(
     r"\s*(?:,\s*)?\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?\s+(?i:the\s+)?"
 )
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
-# A plain word still names a tool when called or followed by "tool": "delete()", "the delete tool".
+# A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
 _NAMES_A_TOOL_RE = re.compile(r"\(|\s+tools?\b", re.IGNORECASE)
+_QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
+# Words that come before "tool" without naming one: "this tool", "the same tool", "your MCP tool".
+_NOT_TOOL_NAMES = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "each",
+        "every",
+        "any",
+        "another",
+        "other",
+        "same",
+        "one",
+        "which",
+        "what",
+        "your",
+        "its",
+        "our",
+        "their",
+        "my",
+        "no",
+        "some",
+        "all",
+        "mcp",
+        "own",
+        "right",
+        "first",
+        "next",
+    }
+)
 _OTHER_TOOLS_RE = re.compile(r"\b(?:other|another)\s+(?:mcp\s+)?tools?\b", re.IGNORECASE)
 _BROAD_QUANTIFIER_RE = re.compile(r"\b(?:any|every|all)\b", re.IGNORECASE)
 # "e.g." and "i.e." end with a period but do not end a sentence.
@@ -2315,15 +2350,34 @@ def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -
     first = _EXAMPLE_NAME_RE.match(sentence, intro.end())
     if first is None or _unlisted_example(first, listed):
         return False
-    for match in _EXAMPLE_NAME_RE.finditer(sentence, first.end()):
+    closes = [index for index, char in enumerate(sentence) if char == ")"]
+    position = _past_arguments(sentence, first, closes)
+    while (match := _EXAMPLE_NAME_RE.search(sentence, position)) is not None:
+        position = _past_arguments(sentence, match, closes)
+        if match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES:
+            continue
         names_a_tool = (
             match["ticked"] is not None
             or _code_shaped(match["bare"]) is not None
             or _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None
+            or (match.start() > 0 and sentence[match.start() - 1] in _QUOTES)
         )
         if names_a_tool and _unlisted_example(match, listed):
             return False
     return True
+
+
+def _past_arguments(sentence: str, match: re.Match[str], closes: list[int]) -> int:
+    """Return where a scanned name ends, past a bare call's arguments: ``search_files(file_id)`` names one tool.
+
+    *closes* holds the positions of every ``)`` in *sentence*, so finding the next one stays logarithmic.
+    """
+    end = match.end()
+    if match["bare"] is not None and sentence.startswith("(", end):
+        index = bisect_left(closes, end)
+        if index < len(closes):
+            return closes[index] + 1
+    return end
 
 
 def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
