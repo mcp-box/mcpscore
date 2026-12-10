@@ -2367,11 +2367,13 @@ class _ExampleScan:
         # Opening parentheses and quote marks: call arguments holding either are not read.
         self.unread = [index for index, char in enumerate(sentence) if char == "(" or char in _QUOTES]
         self.memo: dict[int, bool] = {}
-        # A later "other tools like …" is checked on its own; one with "any"/"every"/"all" never qualifies.
+        # A later "other tools like …" is checked on its own; servers, connectors and quantified phrases never are.
         self.open_ended = [
             found.start()
             for found in _OPEN_ENDED_RE.finditer(sentence)
-            if _BROAD_QUANTIFIER_RE.search(found[0]) or _EXAMPLES_INTRO_RE.match(sentence, found.end()) is None
+            if not _OTHER_TOOLS_RE.fullmatch(found[0])
+            or _BROAD_QUANTIFIER_RE.search(found[0])
+            or _EXAMPLES_INTRO_RE.match(sentence, found.end()) is None
         ]
 
     def names_only_listed(self, end: int) -> bool:
