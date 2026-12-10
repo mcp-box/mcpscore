@@ -1552,9 +1552,10 @@ _EXAMPLES_INTRO_RE = re.compile(
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 # A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
 _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
-# An open-ended alternative after the examples: "search_files or any other tool", "search_files, etc.".
+# An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.".
 _OPEN_ENDED_RE = re.compile(
-    r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?tools?\b|\betc\b|\band\s+so\s+on\b",
+    r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
+    r"(?:tools?|servers?|connectors?|integrations?|plugins?|extensions?)\b|\betc\b|\band\s+so\s+on\b",
     re.IGNORECASE,
 )
 # "delete ()" is a call as much as "delete()".
