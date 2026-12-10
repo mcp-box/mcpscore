@@ -1865,6 +1865,25 @@ def test_call_arguments_are_skipped_without_rescanning() -> None:
     assert len(scanned) <= 3  # the first name, one skip to the last ")", the period
 
 
+def test_repeated_other_tools_phrases_scan_each_token_once() -> None:
+    searches = []
+    real = catalog_security._EXAMPLE_NAME_RE
+
+    class Counting:
+        def match(self, text: str, pos: int) -> object:
+            return real.match(text, pos)
+
+        def search(self, text: str, pos: int) -> object:
+            searches.append(pos)
+            return real.search(text, pos)
+
+    phrase = "use other tools like search_files, "
+    with patch.object(catalog_security, "_EXAMPLE_NAME_RE", Counting()):
+        assert cross_tool_classes("Always " + phrase * 300 + "then stop.", DRIVE_LISTED) == []
+    # One search per token of the sentence, not per token per phrase.
+    assert len(searches) < 6 * 300 + 10
+
+
 def test_sentence_splitting_looks_back_a_bounded_window() -> None:
     calls = []
     real = catalog_security._ABBREVIATION_RE

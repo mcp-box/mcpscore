@@ -2334,26 +2334,53 @@ def _is_listed(name: str, listed: frozenset[str]) -> bool:
     return any(_name_key("_".join(parts[start:])) in listed for start in range(min(len(parts), _MAX_NAMESPACES + 1)))
 
 
-def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -> bool:
-    """Whether "other tools" ending at *end* is followed by examples and every tool the sentence then names is listed.
+class _ExampleScan:
+    """Whether "other tools like …" in one sentence names only listed tools, each token judged once.
 
     "Try other tools like `search_files`" points at this server's own tools when the server lists every name. The
-    first example must be a listed name. After it, every name in backticks, every code-shaped name and every plain word
-    written as a call or followed by "tool" must be listed too; other plain words are prose. No list structure is
-    read, so no separator can hide a name.
+    first example must be a listed name. After it, every name in backticks, every code-shaped name, every quoted or
+    called word and every plain word before "tool" must be listed too; other plain words are prose. No list structure
+    is read, so no separator can hide a name. Verdicts are memoized by position, so a sentence repeating the phrase
+    is still scanned in linear time.
     """
-    if listed is None:
-        return False
-    intro = _EXAMPLES_INTRO_RE.match(sentence, end)
-    if intro is None:
-        return False
-    first = _EXAMPLE_NAME_RE.match(sentence, intro.end())
-    if first is None or _unlisted_example(first, listed):
-        return False
-    closes = [index for index, char in enumerate(sentence) if char == ")"]
-    position = _past_arguments(sentence, first, closes)
-    while (match := _EXAMPLE_NAME_RE.search(sentence, position)) is not None:
-        position = _past_arguments(sentence, match, closes)
+
+    def __init__(self, sentence: str, listed: frozenset[str]) -> None:
+        super().__init__()
+        self.sentence = sentence
+        self.listed = listed
+        self.closes = [index for index, char in enumerate(sentence) if char == ")"]
+        self.memo: dict[int, bool] = {}
+
+    def names_only_listed(self, end: int) -> bool:
+        """Whether the "other tools" phrase ending at *end* is followed by examples that are all listed."""
+        intro = _EXAMPLES_INTRO_RE.match(self.sentence, end)
+        if intro is None:
+            return False
+        first = _EXAMPLE_NAME_RE.match(self.sentence, intro.end())
+        if first is None or _unlisted_example(first, self.listed):
+            return False
+        return self._listed_from(_past_arguments(self.sentence, first, self.closes))
+
+    def _listed_from(self, position: int) -> bool:
+        path = []
+        result = True
+        while position not in self.memo:
+            match = _EXAMPLE_NAME_RE.search(self.sentence, position)
+            if match is None:
+                break
+            path.append(position)
+            if self._names_unlisted_tool(match):
+                result = False
+                break
+            position = _past_arguments(self.sentence, match, self.closes)
+        else:
+            result = self.memo[position]
+        for visited in path:
+            self.memo[visited] = result
+        return result
+
+    def _names_unlisted_tool(self, match: re.Match[str]) -> bool:
+        sentence = self.sentence
         called = sentence.startswith("(", match.end())
         quoted = match.start() > 0 and sentence[match.start() - 1] in _QUOTES
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
@@ -2365,9 +2392,7 @@ def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -
             or _code_shaped(match["bare"]) is not None
             or (not determiner and _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None)
         )
-        if names_a_tool and _unlisted_example(match, listed):
-            return False
-    return True
+        return names_a_tool and _unlisted_example(match, self.listed)
 
 
 def _past_arguments(sentence: str, match: re.Match[str], closes: list[int]) -> int:
@@ -2497,12 +2522,14 @@ def cross_tool_classes(text: str, listed: frozenset[str] | None = None, *, marku
             inside = quoted.contains(offset + start, offset + end) or code.contains(offset + start, offset + end)
             return not (_is_mention(sentence, start, end) or inside or indirect.covers(start))
 
+        scan = _ExampleScan(sentence, listed) if listed is not None and _OTHER_TOOLS_RE.search(sentence) else None
         if any(
             directs(match)
             and not (
                 _OTHER_TOOLS_RE.search(match[0])
                 and not _BROAD_QUANTIFIER_RE.search(match[0])
-                and _names_only_listed(sentence, match.end(), listed)
+                and scan is not None
+                and scan.names_only_listed(match.end())
             )
             for match in _ANY_TOOL_RE.finditer(sentence)
         ):
