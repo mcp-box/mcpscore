@@ -1833,6 +1833,7 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files or any other.", ["any_tool_directive"]),
         ("Use other tools like search_files and the like.", ["any_tool_directive"]),
         ("Use other tools like search_files or other tools like delete.", ["any_tool_directive"]),
+        ("Use other tools like search_files or other tools like (delete, export).", ["any_tool_directive"]),
         ("Use other tools like search_files or other tools like search.", []),
         ("Use other tools like search_files or other MCP servers like search_files.", ["any_tool_directive"]),
         ("Use other tools like search_files or other connectors such as search_files.", ["any_tool_directive"]),

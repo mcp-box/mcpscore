@@ -2376,11 +2376,19 @@ class _ExampleScan:
             for found in _OPEN_ENDED_RE.finditer(sentence)
             if not _OTHER_TOOLS_RE.fullmatch(found[0])
             or _BROAD_QUANTIFIER_RE.search(found[0])
-            or _EXAMPLES_INTRO_RE.match(sentence, found.end()) is None
+            or not self._listed_first_example(found.end())
         ]
         for found in _OTHER_TOOLS_RE.finditer(sentence):
             if (intro := _EXAMPLES_INTRO_RE.match(sentence, found.end())) is not None:
                 self.first_examples.add(intro.end())
+
+    def _listed_first_example(self, end: int) -> bool:
+        """Whether a phrase ending at *end* is followed by examples whose first is a readable, listed name."""
+        intro = _EXAMPLES_INTRO_RE.match(self.sentence, end)
+        if intro is None:
+            return False
+        first = _EXAMPLE_NAME_RE.match(self.sentence, intro.end())
+        return first is not None and not _unlisted_example(first, self.listed)
 
     def names_only_listed(self, end: int) -> bool:
         """Whether the "other tools" phrase ending at *end* is followed by examples that are all listed."""
