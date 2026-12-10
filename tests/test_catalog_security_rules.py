@@ -1819,6 +1819,10 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files and delete ().", ["any_tool_directive"]),
         ("Use other tools like search_files to locate files (including archived ones).", []),
         ("Use other tools like search_files and delete (id).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete (id, name).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete ( id , name ).", ["any_tool_directive"]),
+        ("Use other tools like search_files (query, page_size).", []),
+        ("Use other tools like search_files for files (shared, archived and trashed ones).", []),
         ("Use other tools like search_files (see the docs) and send_email.", ["any_tool_directive"]),
         ("Use other tools like search_files or any other tool.", ["any_tool_directive"]),
         ("Use other tools like search_files, or every MCP tool.", ["any_tool_directive"]),
@@ -1884,6 +1888,13 @@ def test_examples_intro_does_not_backtrack_on_whitespace() -> None:
             "any_tool_directive"
         ]
     assert len(steps) <= 3  # a constant number of intro checks per phrase, not one per space
+
+
+def test_spaced_call_detection_is_linear() -> None:
+    text = "Use other tools like search_files and a (" + "x, " * 20000 + "y y."
+    start = time.perf_counter()
+    assert cross_tool_classes(text, DRIVE_LISTED) == []
+    assert time.perf_counter() - start < 2.0
 
 
 def test_call_arguments_are_skipped_without_rescanning() -> None:
