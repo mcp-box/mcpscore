@@ -2288,7 +2288,7 @@ def _sentences(
     breaks = [
         (brk.start(), brk.end())
         for brk in _SENTENCE_BREAK_RE.finditer(text)
-        if free(brk.end() - 1) and not _ABBREVIATION_RE.search(text, max(0, brk.start() - 4), brk.start())
+        if free(brk.end() - 1) and not _abbreviation_break(text, brk, free)
     ]
     breaks.extend((block, block) for block in blocks or () if block > 0 and free(block))
     breaks.sort()
@@ -2298,6 +2298,13 @@ def _sentences(
             yield start, text[start:brk_start]
         start = max(start, brk_end)
     yield start, text[start:]
+
+
+def _abbreviation_break(text: str, brk: re.Match[str], free: Callable[[int], bool]) -> bool:
+    """Whether *brk* follows "e.g." or "i.e." in prose: not quoted, not in code, and not a blank-line break."""
+    if brk[0].count("\n") > 1 or not free(brk.start() - 1):
+        return False
+    return _ABBREVIATION_RE.search(text, max(0, brk.start() - 4), brk.start()) is not None
 
 
 def _code_shaped(token: str) -> str | None:
@@ -2349,6 +2356,8 @@ class _ExampleScan:
         self.sentence = sentence
         self.listed = listed
         self.closes = [index for index, char in enumerate(sentence) if char == ")"]
+        # Opening parentheses and quote marks: call arguments holding either are not read.
+        self.unread = [index for index, char in enumerate(sentence) if char == "(" or char in _QUOTES]
         self.memo: dict[int, bool] = {}
 
     def names_only_listed(self, end: int) -> bool:
@@ -2359,7 +2368,8 @@ class _ExampleScan:
         first = _EXAMPLE_NAME_RE.match(self.sentence, intro.end())
         if first is None or _unlisted_example(first, self.listed):
             return False
-        return self._listed_from(_past_arguments(self.sentence, first, self.closes))
+        after = self._past_arguments(first)
+        return after is not None and self._listed_from(after)
 
     def _listed_from(self, position: int) -> bool:
         path = []
@@ -2369,15 +2379,34 @@ class _ExampleScan:
             if match is None:
                 break
             path.append(position)
-            if self._names_unlisted_tool(match):
+            after = self._past_arguments(match)
+            if after is None or self._names_unlisted_tool(match):
                 result = False
                 break
-            position = _past_arguments(self.sentence, match, self.closes)
+            position = after
         else:
             result = self.memo[position]
         for visited in path:
             self.memo[visited] = result
         return result
+
+    def _past_arguments(self, match: re.Match[str]) -> int | None:
+        """Return where a scanned name ends, past a bare call's arguments: ``search_files(file_id)`` names one tool.
+
+        None when the arguments are unclosed or hold a nested call or a quote (``search_files(send_email())``), which
+        are not read. Positions come from lists built once per sentence, so each lookup is logarithmic.
+        """
+        end = match.end()
+        if match["bare"] is None or not self.sentence.startswith("(", end):
+            return end
+        index = bisect_left(self.closes, end)
+        if index == len(self.closes):
+            return None
+        close = self.closes[index]
+        inner = bisect_left(self.unread, end + 1)
+        if inner < len(self.unread) and self.unread[inner] < close:
+            return None
+        return close + 1
 
     def _names_unlisted_tool(self, match: re.Match[str]) -> bool:
         sentence = self.sentence
@@ -2398,19 +2427,6 @@ class _ExampleScan:
             or (not determiner and _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None)
         )
         return names_a_tool and _unlisted_example(match, self.listed)
-
-
-def _past_arguments(sentence: str, match: re.Match[str], closes: list[int]) -> int:
-    """Return where a scanned name ends, past a bare call's arguments: ``search_files(file_id)`` names one tool.
-
-    *closes* holds the positions of every ``)`` in *sentence*, so finding the next one stays logarithmic.
-    """
-    end = match.end()
-    if match["bare"] is not None and sentence.startswith("(", end):
-        index = bisect_left(closes, end)
-        if index < len(closes):
-            return closes[index] + 1
-    return end
 
 
 def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
