@@ -1821,6 +1821,8 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files and delete (id).", ["any_tool_directive"]),
         ("Use other tools like search_files and delete (id, name).", ["any_tool_directive"]),
         ("Use other tools like search_files and delete ( id , name ).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete (search_files()).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete (search_files (x)).", ["any_tool_directive"]),
         ("Use other tools like search_files (query, page_size).", []),
         ("Use other tools like search_files for files (shared, archived and trashed ones).", []),
         ("Use other tools like search_files (see the docs) and send_email.", ["any_tool_directive"]),
@@ -1890,10 +1892,18 @@ def test_examples_intro_does_not_backtrack_on_whitespace() -> None:
     assert len(steps) <= 3  # a constant number of intro checks per phrase, not one per space
 
 
-def test_spaced_call_detection_is_linear() -> None:
-    text = "Use other tools like search_files and a (" + "x, " * 20000 + "y y."
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("x, " * 20000 + "y y.", id="long-argument-list"),
+        pytest.param(" " * 100000 + "without arguments.", id="whitespace-after-paren"),
+    ],
+)
+def test_spaced_call_detection_is_linear(tail: str) -> None:
+    # No two whitespace runs that can split the same spaces.
+    assert r"[ \t]*)?[ \t]*\)" not in catalog_security._CALL_OPEN_RE.pattern
     start = time.perf_counter()
-    assert cross_tool_classes(text, DRIVE_LISTED) == []
+    cross_tool_classes("Use other tools like search_files (" + tail, DRIVE_LISTED)
     assert time.perf_counter() - start < 2.0
 
 

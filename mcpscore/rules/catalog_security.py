@@ -1560,8 +1560,10 @@ _OPEN_ENDED_RE = re.compile(
     re.IGNORECASE,
 )
 # "delete()" is a call; so are "delete ()", "delete (id)" and "delete (id, name)", whose parentheses hold an
-# argument list, but "files (including archived ones)" is prose.
-_CALL_OPEN_RE = re.compile(r"\(|[ \t]+\((?=[ \t]*(?:[^\s(),]+(?:[ \t]*,[ \t]*[^\s(),]+)*)?[ \t]*\))")
+# argument list or open with a nested call ("delete (search_files())"), but "files (including archived ones)" is prose.
+_CALL_OPEN_RE = re.compile(
+    r"\(|[ \t]+\((?=[ \t]*(?:[^\s(),]+(?:[ \t]*,[ \t]*[^\s(),]+)*[ \t]*)?\)|[ \t]*[^\s(),]+[ \t]*\()"
+)
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
 # Words that come before "tool" without naming one: "this tool", "the same tool", "your MCP tool".
 _NOT_TOOL_NAMES = frozenset(
