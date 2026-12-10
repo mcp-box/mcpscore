@@ -1563,10 +1563,11 @@ _OPEN_ENDED_RE = re.compile(
 )
 # "delete()" is a call; so are "delete ()", "delete (id)" and "delete (id, name)", whose parentheses hold an
 # argument list, open with a nested call ("delete (search_files())") or hold an "=" or a quote ("delete (id = 42)"),
-# but "files (including archived ones)" is prose. Each run excludes what ends it, so nothing backtracks.
+# but "files (including the user's archived ones)" is prose: an apostrophe inside a word opens no quote. Each run
+# excludes what ends it, so nothing backtracks.
 _CALL_OPEN_RE = re.compile(
     r"\(|[ \t]+\((?=[ \t]*(?:[^\s(),]+(?:[ \t]*,[ \t]*[^\s(),]+)*[ \t]*)?\)|[ \t]*[^\s(),]+[ \t]*\("
-    r"|[^()=\"'`\u201c\u2018]*[=\"'`\u201c\u2018][^()]*\))"
+    r"|(?:[^()=\"'`\u201c\u2018]|(?<=\w)')*(?:[=\"`\u201c\u2018]|(?<!\w)')[^()]*\))"
 )
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
 # Words that come before "tool" without naming one: "this tool", "the same tool", "your MCP tool".
