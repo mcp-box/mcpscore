@@ -2519,7 +2519,7 @@ class _ExampleScan:
         paired = not padded or before in "\u201c\u2018" or opening - 1 in self.openers
         quoted = paired and (
             (before in _QUOTES and not prior.isalnum() and (not padded or (opens and before not in "\u201d\u2019")))
-            or (before == "`" and (not prior or prior.isspace() or prior in "([{"))
+            or (before == "`" and opens)
         )
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
