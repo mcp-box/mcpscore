@@ -2378,8 +2378,8 @@ class _ExampleScan:
         self.sentence = sentence
         self.listed = listed
         self.closes = [index for index, char in enumerate(sentence) if char == ")"]
-        # Opening parentheses and quote marks: call arguments holding either are not read.
-        self.unread = [index for index, char in enumerate(sentence) if char == "(" or char in _QUOTES]
+        # Opening parentheses, quote marks and backticks: call arguments holding any of them are not read.
+        self.unread = [index for index, char in enumerate(sentence) if char in "(`" or char in _QUOTES]
         self.memo: dict[int, bool] = {}
         self.openers = _opening_marks(sentence)
         # Where a later "other tools like …" phrase puts its first example, which must be a listed name.
