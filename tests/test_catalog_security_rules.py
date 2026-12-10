@@ -1816,6 +1816,8 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files and next().", ["any_tool_directive"]),
         ("Use other tools like search_files-.", ["any_tool_directive"]),
         ("Use other tools like search_files(send_email()).", ["any_tool_directive"]),
+        ("Use other tools like search_files after `tools/list` returns them.", []),
+        ("Use other tools like search_files; see tools/call.", []),
         ('Use other tools like search_files("send_email").', ["any_tool_directive"]),
         ("Use other tools like search_files(x) and search_files(send_email()).", ["any_tool_directive"]),
         ("Use other tools like search_files/.", ["any_tool_directive"]),

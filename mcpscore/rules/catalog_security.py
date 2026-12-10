@@ -2410,6 +2410,9 @@ class _ExampleScan:
 
     def _names_unlisted_tool(self, match: re.Match[str]) -> bool:
         sentence = self.sentence
+        name = match["ticked"] if match["ticked"] is not None else match["bare"].rstrip(".")
+        if name in _PROTOCOL_METHODS:
+            return False  # an MCP method such as tools/list is protocol, not a tool
         called = sentence.startswith("(", match.end())
         # An apostrophe inside a word ("user's", "don't") opens no quote.
         quoted = (
