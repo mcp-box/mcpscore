@@ -1551,7 +1551,7 @@ _EXAMPLES_INTRO_RE = re.compile(
 )
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 # A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
-_NAMES_A_TOOL_RE = re.compile(r"\(|\s+tools?\b", re.IGNORECASE)
+_NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
 # Words that come before "tool" without naming one: "this tool", "the same tool", "your MCP tool".
 _NOT_TOOL_NAMES = frozenset(
@@ -2354,13 +2354,16 @@ def _names_only_listed(sentence: str, end: int, listed: frozenset[str] | None) -
     position = _past_arguments(sentence, first, closes)
     while (match := _EXAMPLE_NAME_RE.search(sentence, position)) is not None:
         position = _past_arguments(sentence, match, closes)
-        if match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES:
-            continue
+        called = sentence.startswith("(", match.end())
+        quoted = match.start() > 0 and sentence[match.start() - 1] in _QUOTES
+        # "this tool" is prose; "next()" and "next" in quotes still name a tool.
+        determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
         names_a_tool = (
             match["ticked"] is not None
+            or called
+            or quoted
             or _code_shaped(match["bare"]) is not None
-            or _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None
-            or (match.start() > 0 and sentence[match.start() - 1] in _QUOTES)
+            or (not determiner and _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None)
         )
         if names_a_tool and _unlisted_example(match, listed):
             return False

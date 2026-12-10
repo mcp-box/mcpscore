@@ -1813,6 +1813,9 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files(file_id) or send_email(draft).", ["any_tool_directive"]),
         ("Use other tools like search_files to find files for this tool.", []),
         ("Use other tools like search_files, the same tool your MCP tool uses.", []),
+        ("Use other tools like search_files and next().", ["any_tool_directive"]),
+        ('Use other tools like search_files and "next".', ["any_tool_directive"]),
+        ("Use other tools like search_files and the tool().", ["any_tool_directive"]),
         ("Use other tools like search_files(normalize(query)), send_email.", ["any_tool_directive"]),
         ('Use other tools like search_files("a)b"), send_email.', ["any_tool_directive"]),
         ("Use other tools like search_files, foo and send_email.", ["any_tool_directive"]),
@@ -1856,7 +1859,7 @@ def test_call_arguments_are_skipped_without_rescanning() -> None:
         scanned.append(match.end())
         return real(sentence, match, closes)
 
-    text = "Use other tools like search_files" + " a(" * 5000 + ")."
+    text = "Use other tools like search_files" + " search_files(" * 5000 + ")."
     with patch.object(catalog_security, "_past_arguments", counting):
         assert cross_tool_classes(text, DRIVE_LISTED) == []
     assert len(scanned) <= 3  # the first name, one skip to the last ")", the period
