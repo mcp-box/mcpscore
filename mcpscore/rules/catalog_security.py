@@ -2503,7 +2503,11 @@ def _word_before(text: str, end: int) -> tuple[int, str]:
 
 
 def _follows_call_verb(text: str, end: int) -> bool:
-    """Whether a call verb, then optionally "the", ends at ``end``, each followed by whitespace of any width."""
+    """Whether "call", "invoke" or their -ing forms end at ``end``, read the way ``_TOOL_REFERENCES`` reads them.
+
+    The verb may carry a colon and be followed by "the" ("call: the delete"); ``end`` is where the whitespace
+    before the name begins, and any width of whitespace may follow each word.
+    """
     start, word = _word_before(text, end)
     if word == "the":
         gap = start
@@ -2511,7 +2515,9 @@ def _follows_call_verb(text: str, end: int) -> bool:
             gap -= 1
         if gap == start:
             return False
-        start, word = _word_before(text, gap)
+        start, word = _word_before(text, gap - 1 if gap > 0 and text[gap - 1] == ":" else gap)
+    elif not word and end > 0 and text[end - 1] == ":":
+        start, word = _word_before(text, end - 1)
     return word in _CALL_VERBS and (start == 0 or not (text[start - 1].isalnum() or text[start - 1] == "_"))
 
 
