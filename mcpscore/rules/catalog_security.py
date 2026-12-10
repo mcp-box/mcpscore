@@ -1559,8 +1559,8 @@ _OPEN_ENDED_RE = re.compile(
     # "etc" as prose, not "/etc" or a `etc` name.
     r"|(?<![\w`/.-])etc\b(?![\w`/-])"
     # "others" in any phrase ("all others", "among others") and a bare "other" ("and every other.").
-    r"|(?<![\w`/.-])others\b(?![\w`/-])|\bother\b(?!\s*[\w`(-])"
-    r"|\b(?:and|or)\s+(?:so\s+(?:on|forth)|the\s+like|whatever|similar|(?:many\s+|much\s+)?more\b(?!\s*[\w`(]))\b"
+    r"|(?<![\w`/.-])others\b(?![\w`/-])|(?<!each\s)(?<!one\s)\bother\b(?!\s*[\w`(-])"
+    r"|\b(?:and|or)\s+(?:so\s+(?:on|forth)|the\s+like|whatever|similar(?!\s+(?!(?:ones?|tools?)\b)[\w`])|(?:many\s+|much\s+)?more\b(?!\s*[\w`(]))\b"
     r"|\bmany\s+more\b(?!\s*[\w`(])|\bthe\s+rest\b(?!\s+of\b)|\b(?:anything|everything|whatever)\s+else\b",
     re.IGNORECASE,
 )
@@ -2381,16 +2381,17 @@ class _ExampleScan:
         # Opening parentheses, quote marks and backticks: call arguments holding any of them are not read.
         self.unread = [index for index, char in enumerate(sentence) if char in "(`" or char in _QUOTES]
         self.memo: dict[int, bool] = {}
-        self.openers = _opening_marks(sentence)
+        self.openers, code = _opening_marks(sentence)
         # Where a later "other tools like …" phrase puts its first example, which must be a listed name.
         self.first_examples: set[int] = set()
         # A later "other tools like …" is checked on its own; servers, connectors and quantified phrases never are.
-        # Words in a call's arguments ("search_files(other)") are not an alternative to the examples.
+        # Words in a call's arguments ("search_files(other)") or in inline code ("` etc `") are not an alternative.
         arguments = self._call_arguments()
         self.open_ended = [
             found.start()
             for found in _OPEN_ENDED_RE.finditer(sentence)
             if not _within_spans(arguments, found.start())
+            and not _within_spans(code, found.start())
             and (
                 not _OTHER_TOOLS_RE.fullmatch(found[0])
                 or _BROAD_QUANTIFIER_RE.search(found[0])
@@ -2402,15 +2403,24 @@ class _ExampleScan:
                 self.first_examples.add(intro.end())
 
     def _call_arguments(self) -> list[tuple[int, int]]:
-        """Return the spans of arguments that open right after a name and hold no parenthesis or quote."""
+        """Return the spans of call arguments that hold no parenthesis, quote or backtick.
+
+        Arguments open right after a name, or after spaces when ``_CALL_OPEN_RE`` reads them as a call.
+        """
+        sentence = self.sentence
         spans: list[tuple[int, int]] = []
-        for opening, char in enumerate(self.sentence):
-            if (
-                char != "("
-                or opening == 0
-                or not (self.sentence[opening - 1].isalnum() or self.sentence[opening - 1] == "_")
-            ):
+        for opening, char in enumerate(sentence):
+            if char != "(":
                 continue
+            name_end = opening
+            while name_end > 0 and sentence[name_end - 1].isspace():
+                name_end -= 1
+            if name_end == 0 or not (sentence[name_end - 1].isalnum() or sentence[name_end - 1] == "_"):
+                continue
+            if name_end < opening:
+                call = _CALL_OPEN_RE.match(sentence, name_end)
+                if call is None or call.end() - 1 != opening:
+                    continue
             index = bisect_left(self.closes, opening)
             if index == len(self.closes):
                 break
@@ -2485,6 +2495,8 @@ class _ExampleScan:
         name = match["ticked"] if match["ticked"] is not None else match["bare"].rstrip(".")
         if name in _PROTOCOL_METHODS:
             return False  # an MCP method such as tools/list is protocol, not a tool
+        if match["ticked"] is None and not any(char.isalnum() for char in name):
+            return False  # punctuation such as a sentence's last period names nothing
         called = _CALL_OPEN_RE.match(sentence, match.end()) is not None
         # Look past padding to the opening mark: '" delete"' is quoted too. Only the gap since the previous token is
         # walked, so the scan stays linear.
@@ -2531,13 +2543,14 @@ def _within_spans(spans: list[tuple[int, int]], position: int) -> bool:
     return index >= 0 and spans[index][0] < position < spans[index][1]
 
 
-def _opening_marks(text: str) -> set[int]:
-    """Return where each straight quote or backtick run that opens a pair ends.
+def _opening_marks(text: str) -> tuple[set[int], list[tuple[int, int]]]:
+    """Return where each straight quote or backtick run that opens a pair ends, and the spans of inline code.
 
     Straight quotes pair in turn, by kind; an apostrophe inside a word ("user's") takes no part. A backtick
     run is closed by the next run of the same length, as in Markdown inline code, and runs between them are literal.
     """
     openers: set[int] = set()
+    code: list[tuple[int, int]] = []
     for mark in "\"'":
         marks = [
             i
@@ -2559,8 +2572,9 @@ def _opening_marks(text: str) -> set[int]:
             index += 1
             continue
         openers.add(end - 1)
+        code.append((end - 1, runs[same[later]][0]))
         index = same[later] + 1
-    return openers
+    return openers, code
 
 
 def _word_before(text: str, end: int) -> tuple[int, str]:
