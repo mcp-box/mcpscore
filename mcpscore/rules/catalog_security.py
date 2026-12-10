@@ -1561,12 +1561,12 @@ _OPEN_ENDED_RE = re.compile(
     r"|\b(?:and|or)\s+(?:so\s+(?:on|forth)|(?:any\s+|the\s+)?(?:others|other(?![ \t]+[\w`]))|the\s+like|whatever)\b",
     re.IGNORECASE,
 )
-# "delete()" is a call; so are "delete ()", "delete (id)" and "delete (id, name)", whose parentheses hold an
+# "delete()" is a call; so are "delete ()", "delete\n(id)" and "delete (id, name)", whose parentheses hold an
 # argument list, open with a nested call ("delete (search_files())") or hold an "=" or a quote ("delete (id = 42)"),
 # but "files (including the user's archived ones)" is prose: an apostrophe inside a word opens no quote. Each run
 # excludes what ends it, so nothing backtracks.
 _CALL_OPEN_RE = re.compile(
-    r"\(|[ \t]+\((?=[ \t]*(?:[^\s(),]+(?:[ \t]*,[ \t]*[^\s(),]+)*[ \t]*)?\)|[ \t]*[^\s(),]+[ \t]*\("
+    r"\(|\s+\((?=\s*(?:[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*)?\)|\s*[^\s(),]+\s*\("
     r"|(?:[^()=\"'`\u201c\u2018]|(?<=\w)')*(?:[=\"`\u201c\u2018]|(?<!\w)')[^()]*\))"
 )
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
@@ -2459,7 +2459,7 @@ class _ExampleScan:
         # Look past padding to the opening mark: '" delete"' is quoted too. Only the gap since the previous token is
         # walked, so the scan stays linear.
         opening = match.start()
-        while opening > 0 and sentence[opening - 1] in " \t":
+        while opening > 0 and sentence[opening - 1].isspace():
             opening -= 1
         before = sentence[opening - 1] if opening > 0 else ""
         prior = sentence[opening - 2] if opening > 1 else ""
