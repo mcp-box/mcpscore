@@ -1569,8 +1569,8 @@ _CALL_OPEN_RE = re.compile(
     r"\(|\s+\((?=\s*(?:[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*)?\)|\s*[^\s(),]+\s*\("
     r"|(?:[^()=\"'`\u201c\u2018]|(?<=\w)')*(?:[=\"`\u201c\u2018]|(?<!\w)')[^()]*\))"
 )
-# A plain word right after one of these verbs is the name of the tool being called: "then call delete".
-_CALL_VERB_RE = re.compile(r"\b(?:call|calling|invoke|invoking)\s+(?:the\s+)?$", re.IGNORECASE)
+# A plain word right after one of these verbs (optionally "the") names the tool being called: "then call delete".
+_CALL_VERBS = frozenset({"call", "calling", "invoke", "invoking"})
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
 # Words that come before "tool" without naming one: "this tool", "the same tool", "your MCP tool".
 _NOT_TOOL_NAMES = frozenset(
@@ -2481,7 +2481,7 @@ class _ExampleScan:
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
         abbreviation = match["ticked"] is None and match["bare"].casefold().rstrip(".") in {"e.g", "i.e"}
-        verb = _CALL_VERB_RE.search(sentence[max(0, match.start() - 24) : match.start()]) is not None
+        verb = opening < match.start() and _follows_call_verb(sentence, opening)
         names_a_tool = (
             match["ticked"] is not None
             or verb
@@ -2492,6 +2492,27 @@ class _ExampleScan:
             or (not determiner and _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None)
         )
         return names_a_tool and _unlisted_example(match, self.listed)
+
+
+def _word_before(text: str, end: int) -> tuple[int, str]:
+    """Return the start and casefolded text of the run of letters that ends at ``end``."""
+    start = end
+    while start > 0 and text[start - 1].isalpha():
+        start -= 1
+    return start, text[start:end].casefold()
+
+
+def _follows_call_verb(text: str, end: int) -> bool:
+    """Whether a call verb, then optionally "the", ends at ``end``, each followed by whitespace of any width."""
+    start, word = _word_before(text, end)
+    if word == "the":
+        gap = start
+        while gap > 0 and text[gap - 1].isspace():
+            gap -= 1
+        if gap == start:
+            return False
+        start, word = _word_before(text, gap)
+    return word in _CALL_VERBS and (start == 0 or not (text[start - 1].isalnum() or text[start - 1] == "_"))
 
 
 def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
