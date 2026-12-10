@@ -2385,16 +2385,40 @@ class _ExampleScan:
         # Where a later "other tools like …" phrase puts its first example, which must be a listed name.
         self.first_examples: set[int] = set()
         # A later "other tools like …" is checked on its own; servers, connectors and quantified phrases never are.
+        # Words in a call's arguments ("search_files(other)") are not an alternative to the examples.
+        arguments = self._call_arguments()
         self.open_ended = [
             found.start()
             for found in _OPEN_ENDED_RE.finditer(sentence)
-            if not _OTHER_TOOLS_RE.fullmatch(found[0])
-            or _BROAD_QUANTIFIER_RE.search(found[0])
-            or not self._listed_first_example(found.end())
+            if not _within_spans(arguments, found.start())
+            and (
+                not _OTHER_TOOLS_RE.fullmatch(found[0])
+                or _BROAD_QUANTIFIER_RE.search(found[0])
+                or not self._listed_first_example(found.end())
+            )
         ]
         for found in _OTHER_TOOLS_RE.finditer(sentence):
             if (intro := _EXAMPLES_INTRO_RE.match(sentence, found.end())) is not None:
                 self.first_examples.add(intro.end())
+
+    def _call_arguments(self) -> list[tuple[int, int]]:
+        """Return the spans of arguments that open right after a name and hold no parenthesis or quote."""
+        spans: list[tuple[int, int]] = []
+        for opening, char in enumerate(self.sentence):
+            if (
+                char != "("
+                or opening == 0
+                or not (self.sentence[opening - 1].isalnum() or self.sentence[opening - 1] == "_")
+            ):
+                continue
+            index = bisect_left(self.closes, opening)
+            if index == len(self.closes):
+                break
+            close = self.closes[index]
+            inner = bisect_left(self.unread, opening + 1)
+            if inner == len(self.unread) or self.unread[inner] > close:
+                spans.append((opening, close))
+        return spans
 
     def _listed_first_example(self, end: int) -> bool:
         """Whether a phrase ending at *end* is followed by examples whose first is a readable, listed name."""
@@ -2499,6 +2523,12 @@ class _ExampleScan:
             or (not determiner and _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None)
         )
         return names_a_tool and _unlisted_example(match, self.listed)
+
+
+def _within_spans(spans: list[tuple[int, int]], position: int) -> bool:
+    """Whether *position* falls inside one of the sorted, disjoint *spans*."""
+    index = bisect_right(spans, position, key=lambda span: span[0]) - 1
+    return index >= 0 and spans[index][0] < position < spans[index][1]
 
 
 def _opening_marks(text: str) -> set[int]:

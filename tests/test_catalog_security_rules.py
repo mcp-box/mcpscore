@@ -1845,6 +1845,11 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files, then call: the delete.", ["any_tool_directive"]),
         ("Use other tools like search_files, then invoke:" + " " * 30 + "delete.", ["any_tool_directive"]),
         ("Use other tools like search_files for the recall: delete markers stay.", []),
+        ("Use other tools like search_files(other).", []),
+        ("Use other tools like search_files(query, etc), list_shared_drives(others).", []),
+        ("Use other tools like search_files (or any other tool).", ["any_tool_directive"]),
+        ("Use other tools like search_files(query) or others.", ["any_tool_directive"]),
+        ("Use other tools like search_files(other, delete()).", ["any_tool_directive"]),
         ("Use other tools like search_files and all others.", ["any_tool_directive"]),
         ("Use other tools like search_files, among others.", ["any_tool_directive"]),
         ("Use other tools like search_files and every other.", ["any_tool_directive"]),
@@ -1976,9 +1981,11 @@ def test_spaced_call_detection_is_linear(tail: str) -> None:
         pytest.param("".join("`" * (n % 300 + 1) + " a " for n in range(3000)), id="unpaired-backtick-runs"),
         pytest.param("` a `` b " * 20000, id="alternating-backtick-runs"),
         pytest.param("' a \" b " * 20000, id="straight-quotes"),
+        pytest.param("a(" * 50000 + "b) or others.", id="call-openers-one-close"),
+        pytest.param("a(b) other " * 20000, id="many-call-arguments"),
     ],
 )
-def test_quote_pairing_is_linear(tail: str) -> None:
+def test_quote_pairing_and_call_arguments_are_linear(tail: str) -> None:
     start = time.perf_counter()
     cross_tool_classes("Use other tools like search_files and " + tail, DRIVE_LISTED)
     assert time.perf_counter() - start < 2.0
