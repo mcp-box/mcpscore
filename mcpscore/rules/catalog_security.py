@@ -1569,6 +1569,8 @@ _CALL_OPEN_RE = re.compile(
     r"\(|\s+\((?=\s*(?:[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*)?\)|\s*[^\s(),]+\s*\("
     r"|(?:[^()=\"'`\u201c\u2018]|(?<=\w)')*(?:[=\"`\u201c\u2018]|(?<!\w)')[^()]*\))"
 )
+# A plain word right after one of these verbs is the name of the tool being called: "then call delete".
+_CALL_VERB_RE = re.compile(r"\b(?:call|calling|invoke|invoking)\s+(?:the\s+)?$", re.IGNORECASE)
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
 # Words that come before "tool" without naming one: "this tool", "the same tool", "your MCP tool".
 _NOT_TOOL_NAMES = frozenset(
@@ -2462,7 +2464,12 @@ class _ExampleScan:
         while opening > 0 and sentence[opening - 1].isspace():
             opening -= 1
         before = sentence[opening - 1] if opening > 0 else ""
-        prior = sentence[opening - 2] if opening > 1 else ""
+        ticks = opening - 1
+        while ticks > 0 and sentence[ticks - 1] == "`":
+            ticks -= 1
+        if before != "`":
+            ticks = opening - 1
+        prior = sentence[ticks - 1] if ticks > 0 else ""
         # An apostrophe inside a word ("user's", "don't") opens no quote. An opening backtick the name pattern could
         # not read whole ("`delete ()`") still marks code; a closing one ("`search_files`.") does not.
         # Past padding, only a mark that can open counts: not a closing one ('"tips." for').
@@ -2474,8 +2481,10 @@ class _ExampleScan:
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
         abbreviation = match["ticked"] is None and match["bare"].casefold().rstrip(".") in {"e.g", "i.e"}
+        verb = _CALL_VERB_RE.search(sentence[max(0, match.start() - 24) : match.start()]) is not None
         names_a_tool = (
             match["ticked"] is not None
+            or verb
             or match.start() in self.first_examples
             or called
             or quoted
