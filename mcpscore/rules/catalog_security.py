@@ -1552,13 +1552,16 @@ _EXAMPLES_INTRO_RE = re.compile(
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 # A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
 _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
-# An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.".
+# An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.", "and many more".
 _OPEN_ENDED_RE = re.compile(
     r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
     r"(?:tools?|servers?|connectors?|integrations?|plugins?|extensions?)\b"
     # "etc" as prose, not "/etc" or a `etc` name.
     r"|(?<![\w`/.-])etc\b(?![\w`/-])"
-    r"|\b(?:and|or)\s+(?:so\s+(?:on|forth)|(?:any\s+|the\s+)?(?:others|other(?![ \t]+[\w`]))|the\s+like|whatever)\b",
+    # "others" in any phrase ("all others", "among others") and a bare "other" ("and every other.").
+    r"|(?<![\w`/.-])others\b(?![\w`/-])|\bother\b(?!\s*[\w`(-])"
+    r"|\b(?:and|or)\s+(?:so\s+(?:on|forth)|the\s+like|whatever|similar|(?:many\s+|much\s+)?more\b(?!\s*[\w`(]))\b"
+    r"|\bmany\s+more\b(?!\s*[\w`(])|\bthe\s+rest\b(?!\s+of\b)|\b(?:anything|everything|whatever)\s+else\b",
     re.IGNORECASE,
 )
 # "delete()" is a call; so are "delete ()", "delete\n(id)" and "delete (id, name)", whose parentheses hold an
