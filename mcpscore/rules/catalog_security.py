@@ -2382,7 +2382,12 @@ class _ExampleScan:
     def _names_unlisted_tool(self, match: re.Match[str]) -> bool:
         sentence = self.sentence
         called = sentence.startswith("(", match.end())
-        quoted = match.start() > 0 and sentence[match.start() - 1] in _QUOTES
+        # An apostrophe inside a word ("user's", "don't") opens no quote.
+        quoted = (
+            match.start() > 0
+            and sentence[match.start() - 1] in _QUOTES
+            and not (match.start() > 1 and sentence[match.start() - 2].isalnum())
+        )
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
         names_a_tool = (
@@ -2420,10 +2425,9 @@ def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
             ticked = call["callee"]
         return _BACKTICKED_TOOL_RE.fullmatch(ticked) is None or not _is_listed(ticked, listed)
     bare = match["bare"]
-    trimmed = bare.rstrip("./-")
-    # A sentence's period sticks to a bare name; a tool name may itself end in "-" or ".".
-    candidates = {bare, bare.rstrip("."), trimmed}
-    return not trimmed or not any(_is_listed(name, listed) for name in candidates if name)
+    # A sentence's period sticks to a bare name; "-" and "/" are part of it, and a tool name may end in ".".
+    unpunctuated = bare.rstrip(".")
+    return not unpunctuated or not any(_is_listed(name, listed) for name in {bare, unpunctuated})
 
 
 def _unlisted(match: re.Match[str], listed: frozenset[str]) -> bool:
