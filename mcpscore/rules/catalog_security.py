@@ -1609,6 +1609,8 @@ _NOT_TOOL_NAMES = frozenset(
         "next",
     }
 )
+# Words after "call" or "invoke" that name no tool: "call it", "call the tool", "call back".
+_NOT_CALLED_NAMES = _NOT_TOOL_NAMES | {"it", "them", "tool", "tools", "back", "again"}
 _OTHER_TOOLS_RE = re.compile(r"\b(?:other|another)\s+(?:mcp\s+)?tools?\b", re.IGNORECASE)
 _BROAD_QUANTIFIER_RE = re.compile(r"\b(?:any|every|all)\b", re.IGNORECASE)
 # "e.g." and "i.e." end with a period but do not end a sentence.
@@ -2382,6 +2384,12 @@ class _ExampleScan:
         self.unread = [index for index, char in enumerate(sentence) if char in "(`" or char in _QUOTES]
         self.memo: dict[int, bool] = {}
         self.openers, code = _opening_marks(sentence)
+        # An explicit call of an unlisted name anywhere in the sentence: "call delete", "invoke: `send_email`".
+        self.calls_unlisted = any(
+            (found["ticked"] is not None or found["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
+            and _unlisted_example(found, listed)
+            for found in _TOOL_REFERENCES[0].finditer(sentence)
+        )
         # Where a later "other tools like …" phrase puts its first example, which must be a listed name.
         self.first_examples: set[int] = set()
         # A later "other tools like …" is checked on its own; servers, connectors and quantified phrases never are.
@@ -2448,6 +2456,8 @@ class _ExampleScan:
             return False
         if bisect_left(self.open_ended, first.end()) < len(self.open_ended):
             return False  # the examples are not the whole list
+        if self.calls_unlisted:
+            return False  # "Before calling delete, use other tools like search_files."
         after = self._past_arguments(first)
         return after is not None and self._listed_from(after)
 
@@ -2519,12 +2529,16 @@ class _ExampleScan:
         paired = not padded or before in "\u201c\u2018" or opening - 1 in self.openers
         quoted = paired and (
             (before in _QUOTES and not prior.isalnum() and (not padded or (opens and before not in "\u201d\u2019")))
-            or (before == "`" and opens)
+            or (before == "`" and (opens or opening - 1 in self.openers))
         )
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
         determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
         abbreviation = match["ticked"] is None and match["bare"].casefold().rstrip(".") in {"e.g", "i.e"}
-        verb = opening < match.start() and _follows_call_verb(sentence, opening)
+        verb = (
+            opening < match.start()
+            and _follows_call_verb(sentence, opening)
+            and (match["ticked"] is not None or match["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
+        )
         names_a_tool = (
             match["ticked"] is not None
             or verb
