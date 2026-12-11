@@ -1551,7 +1551,7 @@ _EXAMPLES_INTRO_RE = re.compile(
 )
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 # A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
-_NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b", re.IGNORECASE)
+_NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b(?![/\w-])", re.IGNORECASE)  # not the start of "tools/list"
 # An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.", "and many more".
 _OPEN_ENDED_RE = re.compile(
     r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
@@ -2385,8 +2385,10 @@ class _ExampleScan:
         self.memo: dict[int, bool] = {}
         self.openers, code = _opening_marks(sentence)
         # An explicit call of an unlisted name anywhere in the sentence: "call delete", "invoke: `send_email`".
+        # MCP methods ("call tools/list", "call ping") are protocol, not tools.
         self.calls_unlisted = any(
-            (found["ticked"] is not None or found["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
+            _called_name(found) not in _PROTOCOL_METHODS
+            and (found["ticked"] is not None or found["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
             and _unlisted_example(found, listed)
             for found in _TOOL_REFERENCES[0].finditer(sentence)
         )
@@ -2616,6 +2618,13 @@ def _follows_call_verb(text: str, end: int) -> bool:
     elif not word and end > 0 and text[end - 1] == ":":
         start, word = _word_before(text, end - 1)
     return word in _CALL_VERBS and (start == 0 or not (text[start - 1].isalnum() or text[start - 1] == "_"))
+
+
+def _called_name(match: re.Match[str]) -> str:
+    """Return the name a tool reference calls: the callee of a backticked call, or a bare name without its period."""
+    if match["ticked"] is not None:
+        return match["ticked"].split("(", 1)[0]
+    return match["bare"].rstrip(".")
 
 
 def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
