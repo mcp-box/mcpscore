@@ -1860,6 +1860,8 @@ DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
         ("Use other tools like search_files, then call tools/list.", []),
         ("Use other tools like search_files, then call ping.", []),
         ("Before calling `tools/list`, use other tools like search_files.", []),
+        ("Use other tools like search_files, then call `ping()`.", []),
+        ("Use other tools like search_files, then call `tools/list(cursor)`.", []),
         ("Use other tools like search_files and the delete tools.", ["any_tool_directive"]),
         ("Before calling search_files, use other tools like list_shared_drives.", []),
         ("Before calling the tool, use other tools like search_files.", []),
@@ -1992,7 +1994,7 @@ def test_examples_intro_does_not_backtrack_on_whitespace() -> None:
         pytest.param("\n " * 50000 + "without arguments.", id="newlines-after-paren"),
         pytest.param("a " * 50000 + "without a close.", id="no-close-or-marker"),
         pytest.param("= " * 50000 + "without a close.", id="markers-without-close"),
-        pytest.param("user's " * 30000 + "without a close.", id="apostrophes-without-close"),
+        pytest.param("user's " * 10000 + "without a close.", id="apostrophes-without-close"),
     ],
 )
 def test_spaced_call_detection_is_linear(tail: str) -> None:

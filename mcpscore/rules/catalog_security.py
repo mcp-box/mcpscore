@@ -2505,7 +2505,7 @@ class _ExampleScan:
     def _names_unlisted_tool(self, match: re.Match[str]) -> bool:
         sentence = self.sentence
         name = match["ticked"] if match["ticked"] is not None else match["bare"].rstrip(".")
-        if name in _PROTOCOL_METHODS:
+        if _called_name(match) in _PROTOCOL_METHODS:
             return False  # an MCP method such as tools/list is protocol, not a tool
         if match["ticked"] is None and not any(char.isalnum() for char in name):
             return False  # punctuation such as a sentence's last period names nothing
