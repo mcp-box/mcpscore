@@ -2398,7 +2398,7 @@ class _ExampleScan:
         self.first_examples: set[int] = set()
         # A later "other tools like …" is checked on its own; servers, connectors and quantified phrases never are.
         # Words in a call's arguments ("search_files(other)") or in inline code ("` etc `") are not an alternative.
-        arguments = self._call_arguments()
+        self.arguments = arguments = self._call_arguments()
         self.open_ended = [
             found.start()
             for found in _OPEN_ENDED_RE.finditer(sentence)
@@ -2419,8 +2419,10 @@ class _ExampleScan:
         if self.prefix_end is None or end > self.prefix_end:
             start = self.prefix_end or 0
             self.prefix_end = end
+            # Readable call arguments are skipped, as after the examples: "search_files(file_id)".
             self.prefix_unlisted = self.prefix_unlisted or any(
-                self._names_unlisted_tool(found) for found in _EXAMPLE_NAME_RE.finditer(self.sentence, start, end)
+                not _within_spans(self.arguments, found.start()) and self._names_unlisted_tool(found)
+                for found in _EXAMPLE_NAME_RE.finditer(self.sentence, start, end)
             )
         return self.prefix_unlisted
 
