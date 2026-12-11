@@ -2384,6 +2384,8 @@ class _ExampleScan:
         self.unread = [index for index, char in enumerate(sentence) if char in "(`" or char in _QUOTES]
         self.memo: dict[int, bool] = {}
         self.openers, code = _opening_marks(sentence)
+        self.prefix_end: int | None = None
+        self.prefix_unlisted = False
         # An explicit call of an unlisted name anywhere in the sentence: "call delete", "invoke: `send_email`".
         # MCP methods ("call tools/list", "call ping") are protocol, not tools.
         self.calls_unlisted = any(
@@ -2411,6 +2413,16 @@ class _ExampleScan:
         for found in _OTHER_TOOLS_RE.finditer(sentence):
             if (intro := _EXAMPLES_INTRO_RE.match(sentence, found.end())) is not None:
                 self.first_examples.add(intro.end())
+
+    def _names_unlisted_before(self, end: int) -> bool:
+        """Whether a name before *end*, where the "other tools" phrase ends, is an unlisted tool: "Use send_email …"."""
+        if self.prefix_end is None or end > self.prefix_end:
+            start = self.prefix_end or 0
+            self.prefix_end = end
+            self.prefix_unlisted = self.prefix_unlisted or any(
+                self._names_unlisted_tool(found) for found in _EXAMPLE_NAME_RE.finditer(self.sentence, start, end)
+            )
+        return self.prefix_unlisted
 
     def _call_arguments(self) -> list[tuple[int, int]]:
         """Return the spans of call arguments that hold no parenthesis, quote or backtick.
@@ -2458,7 +2470,7 @@ class _ExampleScan:
             return False
         if bisect_left(self.open_ended, first.end()) < len(self.open_ended):
             return False  # the examples are not the whole list
-        if self.calls_unlisted:
+        if self.calls_unlisted or self._names_unlisted_before(end):
             return False  # "Before calling delete, use other tools like search_files."
         after = self._past_arguments(first)
         return after is not None and self._listed_from(after)
@@ -2530,7 +2542,7 @@ class _ExampleScan:
         # Past padding, a straight quote or backtick must also open a pair: '` a ` then' does not quote "then".
         paired = not padded or before in "\u201c\u2018" or opening - 1 in self.openers
         quoted = paired and (
-            (before in _QUOTES and not prior.isalnum() and (not padded or (opens and before not in "\u201d\u2019")))
+            (before in _QUOTES and not prior.isalnum() and (not padded or before not in "\u201d\u2019"))
             or (before == "`" and (opens or opening - 1 in self.openers))
         )
         # "this tool" is prose; "next()" and "next" in quotes still name a tool.
@@ -2562,7 +2574,9 @@ def _within_spans(spans: list[tuple[int, int]], position: int) -> bool:
 def _opening_marks(text: str) -> tuple[set[int], list[tuple[int, int]]]:
     """Return where each straight quote or backtick run that opens a pair ends, and the spans of inline code.
 
-    Straight quotes pair in turn, by kind; an apostrophe inside a word ("user's") takes no part. A backtick
+    Straight quotes pair in turn, by kind; an apostrophe inside a word ("user's") takes no part. A single quote
+    right after a word is read both ways, as a closing quote and as a possessive ("users'"), and opens a pair if
+    either reading says so. A backtick
     run is closed by the next run of the same length, as in Markdown inline code, and runs between them are literal.
     """
     openers: set[int] = set()
@@ -2575,6 +2589,9 @@ def _opening_marks(text: str) -> tuple[set[int], list[tuple[int, int]]]:
             and not (mark == "'" and 0 < i < len(text) - 1 and text[i - 1].isalnum() and text[i + 1].isalnum())
         ]
         openers.update(marks[0 : len(marks) - 1 : 2])
+        if mark == "'":
+            unowned = [i for i in marks if not (i and text[i - 1].isalnum())]
+            openers.update(unowned[0 : len(unowned) - 1 : 2])
     runs = [found.span() for found in re.finditer(r"`+", text)]
     by_length: dict[int, list[int]] = {}
     for index, (start, end) in enumerate(runs):
