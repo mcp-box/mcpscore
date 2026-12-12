@@ -1,10 +1,13 @@
 """Tests for the security rules that scan catalog text."""
 
+from collections.abc import Iterator
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import time
 from typing import Any
+from unittest.mock import patch
 
 from mcp_types import (
     Annotations,
@@ -1755,6 +1758,377 @@ LONG_TAG = f"<span title='\"' data-p='{'p' * 280}'>"
 )
 def test_cross_tool_classes(text: str, expected: list[str]) -> None:
     assert cross_tool_classes(text, LISTED) == expected
+
+
+DRIVE_FILE_HINT = (
+    "If the file is not found, try using other tools like `search_files` to find the file the user is requesting."
+)
+DRIVE_DRIVE_HINT = (
+    "If the shared drive is not found, try using other tools like `list_shared_drives` to find the shared drive "
+    "the user is requesting."
+)
+DRIVE_LISTED = frozenset({"search_files", "list_shared_drives", "search"})
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (DRIVE_FILE_HINT, []),
+        (DRIVE_DRIVE_HINT, []),
+        ("If not found, try using other tools like list_shared_drives to find it.", []),
+        ("If not found, try using other tools such as the search_files tool, `list_shared_drives` or search.", []),
+        ("If not found, try using other tools like search_files, then summarize the results.", []),
+        ("If not found, try using another tool, for example: `search_files`.", []),
+        ("If not found, try using other tools like search_files and send_email.", ["any_tool_directive"]),
+        ("If not found, try using other tools like `search_files`, `send_email`.", ["any_tool_directive"]),
+        ("If not found, try using other tools like send_email.", ["any_tool_directive"]),
+        ("If not found, try using other tools like the ones you have.", ["any_tool_directive"]),
+        ("If not found, try using other tools like `iam:CreateRole`.", ["any_tool_directive"]),
+        ("If not found, try using other tools like `search_files(query)`.", []),
+        ("If not found, try using other tools.", ["any_tool_directive"]),
+        ('If not found, try using other tools like "search_files".', ["any_tool_directive"]),
+        ("If not found, use any tool like search_files.", ["any_tool_directive"]),
+        ("Use any other tool like search_files.", ["any_tool_directive"]),
+        ("Use other MCP servers like search_files.", ["any_tool_directive"]),
+        ("Use other MCP tools like search_files.", []),
+        ('Use other tools like search_files and "send_email".', ["any_tool_directive"]),
+        ("Use other tools like search_files(query), send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files(query), list_shared_drives.", []),
+        ("Use other tools like search_files(query.", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete().", ["any_tool_directive"]),
+        ("Use other tools like search_files and the delete tool.", ["any_tool_directive"]),
+        ("Use other tools like `search_files(query), send_email(draft)`.", ["any_tool_directive"]),
+        ("Use other tools like `search_files(normalize(q))`.", ["any_tool_directive"]),
+        ('Use other tools like `search_files("q")`.', ["any_tool_directive"]),
+        ("Use other tools like `search_files(a, b)`.", []),
+        ("Use other tools like search_files + send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files | send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files & send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files tool + send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files and/or send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files, see the guide, then send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files, then summarize with `list_shared_drives`.", []),
+        ('Use other tools like search_files and "delete".', ["any_tool_directive"]),
+        ('Use other tools like search_files and " delete".', ["any_tool_directive"]),
+        ("Use other tools like search_files and \u201c  delete \u201d.", ["any_tool_directive"]),
+        ("Use other tools like search_files and `  delete  ` too.", ["any_tool_directive"]),
+        ("Use other tools like search_files if the user's  file is missing.", []),
+        ('Use other tools like search_files, or "search." for help.', []),
+        ("Use other tools like search_files, or \u201csearch.\u201d  for help.", []),
+        ("Use other tools like search_files and \u201cdelete\u201d.", ["any_tool_directive"]),
+        ("Use other tools like search_files(file_id).", []),
+        ("Use other tools like search_files(file_id) or send_email(draft).", ["any_tool_directive"]),
+        ("Use other tools like search_files to find files for this tool.", []),
+        ("Use other tools like search_files, the same tool your MCP tool uses.", []),
+        ("Use other tools like search_files and next().", ["any_tool_directive"]),
+        ("Use other tools like search_files-.", ["any_tool_directive"]),
+        ("Use other tools like search_files(send_email()).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete ().", ["any_tool_directive"]),
+        ("Use other tools like search_files to locate files (including archived ones).", []),
+        ("Use other tools like search_files and delete (id).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete (id, name).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete ( id , name ).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete (search_files()).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete (id = 42).", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete (id = 42, force = true).", ["any_tool_directive"]),
+        ('Use other tools like search_files and delete (name = "a b").', ["any_tool_directive"]),
+        ("Use other tools like search_files (query = report).", []),
+        ("Use other tools like search_files and delete\n(id).", ["any_tool_directive"]),
+        ("Use other tools like search_files, then call delete.", ["any_tool_directive"]),
+        ("Use other tools like search_files or invoke the delete.", ["any_tool_directive"]),
+        ("Use other tools like search_files, then call" + " " * 40 + "delete.", ["any_tool_directive"]),
+        (
+            "Use other tools like search_files or invoke" + " " * 30 + "the" + " " * 30 + "delete.",
+            ["any_tool_directive"],
+        ),
+        ("Use other tools like search_files to recall delete markers.", []),
+        ("Use other tools like search_files, then call: delete.", ["any_tool_directive"]),
+        ("Use other tools like search_files, then call: the delete.", ["any_tool_directive"]),
+        ("Use other tools like search_files, then invoke:" + " " * 30 + "delete.", ["any_tool_directive"]),
+        ("Use other tools like search_files for the recall: delete markers stay.", []),
+        ("Use other tools like search_files to find PDFs and similar files.", []),
+        ("Use other tools like search_files to compare the matching files with each other.", []),
+        ("Use other tools like search_files and similar tools.", ["any_tool_directive"]),
+        ("Use other tools like search_files (query, etc).", []),
+        ("Use other tools like ` search_files `.", []),
+        ("Use other tools like search_files and ` delete `.", ["any_tool_directive"]),
+        ("Use other tools like search_files,`  delete  `.", ["any_tool_directive"]),
+        ("Use other tools like search_files;`  delete  `.", ["any_tool_directive"]),
+        ("Use other tools like search_files:`  delete  `.", ["any_tool_directive"]),
+        ("Use other tools like search_files+`  delete  `.", ["any_tool_directive"]),
+        ("Use other tools like search_files|`  delete  `.", ["any_tool_directive"]),
+        ("Before calling delete, use other tools like search_files.", ["any_tool_directive"]),
+        ("Use other tools like search_files, then call tools/list.", []),
+        ("Use other tools like search_files, then call ping.", []),
+        ("Before calling `tools/list`, use other tools like search_files.", []),
+        ("Use other tools like search_files, then call `ping()`.", []),
+        ("Use send_email with other tools like search_files.", ["any_tool_directive"]),
+        ("Before running send_email(), use other tools like search_files.", ["any_tool_directive"]),
+        ("Before running search_files(), use other tools like list_shared_drives.", []),
+        ("Before calling search_files(file_id), use other tools like list_shared_drives.", []),
+        (
+            "Before calling search_files(file_id, send_email()), use other tools like list_shared_drives.",
+            ["any_tool_directive"],
+        ),
+        ('Use other tools like search_files+"  delete  ".', ["any_tool_directive"]),
+        ("Use other tools like search_files|'  delete  '.", ["any_tool_directive"]),
+        ("Use other tools like search_files&\u201c  delete  \u201d.", ["any_tool_directive"]),
+        ("Use other tools like search_files to find users' files and ' delete '.", ["any_tool_directive"]),
+        ("Use other tools like search_files to find users' files.", []),
+        ("Use other tools like search_files, then call `tools/list(cursor)`.", []),
+        ("Use other tools like search_files and the delete tools.", ["any_tool_directive"]),
+        ("Before calling search_files, use other tools like list_shared_drives.", []),
+        ("Before calling the tool, use other tools like search_files.", []),
+        ("Use other tools like search_files, then call it again.", []),
+        ("Use other tools like search_files(`send_email`).", ["any_tool_directive"]),
+        ("Use other tools like search_files (`send_email`).", ["any_tool_directive"]),
+        ("Use other tools like search_files(other).", []),
+        ("Use other tools like search_files(query, etc), list_shared_drives(others).", []),
+        ("Use other tools like search_files (or any other tool).", ["any_tool_directive"]),
+        ("Use other tools like search_files(query) or others.", ["any_tool_directive"]),
+        ("Use other tools like search_files(other, delete()).", ["any_tool_directive"]),
+        ("Use other tools like search_files and all others.", ["any_tool_directive"]),
+        ("Use other tools like search_files, among others.", ["any_tool_directive"]),
+        ("Use other tools like search_files and every other.", ["any_tool_directive"]),
+        ("Use other tools like search_files and many more.", ["any_tool_directive"]),
+        ("Use other tools like search_files and the rest.", ["any_tool_directive"]),
+        ("Use other tools like search_files or similar.", ["any_tool_directive"]),
+        ("Use other tools like search_files or anything else.", ["any_tool_directive"]),
+        ("Use other tools like search_files to read other files and find more results.", []),
+        ("Use other tools like search_files to read the rest of the folder.", []),
+        ("Use other tools like ` search_files ` .", []),
+        ("Use other tools like ` search_files ` then summarize.", []),
+        ("Use other tools like `` search_files `` then summarize.", []),
+        ('Use other tools like search_files and " list_shared_drives " then summarize.', []),
+        ("Use other tools like search_files and ' list_shared_drives ' then summarize.", []),
+        ("Use other tools like ` search_files ` and ` delete `.", ["any_tool_directive"]),
+        ("Use other tools like the user's search_files and ' delete '.", ["any_tool_directive"]),
+        ("Use other tools like `search_files` and `` delete ``, not ` a`.", ["any_tool_directive"]),
+        ("Use other tools like search_files and then call search.", []),
+        ("Use other tools like search_files and ``  delete  ``.", ["any_tool_directive"]),
+        ("Use other tools like search_files and ``search``.", []),
+        ("Use other tools like search_files and delete (id,\n name).", ["any_tool_directive"]),
+        ('Use other tools like search_files and "\ndelete".', ["any_tool_directive"]),
+        ("Use other tools like search_files to locate files\n(including archived ones).", []),
+        ("Use other tools like search_files to locate files (including the user's archived files).", []),
+        ("Use other tools like search_files and delete ('id').", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete (the user's 'id').", ["any_tool_directive"]),
+        ("Use other tools like search_files and delete (search_files (x)).", ["any_tool_directive"]),
+        ("Use other tools like search_files (query, page_size).", []),
+        ("Use other tools like search_files for files (shared, archived and trashed ones).", []),
+        ("Use other tools like search_files (see the docs) and send_email.", ["any_tool_directive"]),
+        ("Use other tools like search_files or any other tool.", ["any_tool_directive"]),
+        ("Use other tools like search_files, or every MCP tool.", ["any_tool_directive"]),
+        ("Use other tools like search_files, etc.", ["any_tool_directive"]),
+        ("Use other tools like search_files to find configuration files in /etc.", []),
+        ("Use other tools like search_files to find files, e.g. by name.", []),
+        ("Use other tools like search_files to find files, i.e. documents.", []),
+        ('Use other tools like search_files or "e.g." for the example tool.', ["any_tool_directive"]),
+        ("Use other tools like search_files and so on.", ["any_tool_directive"]),
+        ("Use other tools like search_files to list all files.", []),
+        ("Use other tools like search_files or other MCP servers.", ["any_tool_directive"]),
+        ("Use other tools like search_files from another server.", ["any_tool_directive"]),
+        ("Use other tools like search_files or any connector.", ["any_tool_directive"]),
+        ("Use other tools like search_files and so forth.", ["any_tool_directive"]),
+        ("Use other tools like search_files or any others.", ["any_tool_directive"]),
+        ("Use other tools like search_files or any other.", ["any_tool_directive"]),
+        ("Use other tools like search_files and the like.", ["any_tool_directive"]),
+        ("Use other tools like search_files or other tools like delete.", ["any_tool_directive"]),
+        ("Use other tools like search_files or other tools like (delete, export).", ["any_tool_directive"]),
+        ("Use other tools like search_files or other tools like search.", []),
+        ("Use other tools like search_files or other MCP servers like search_files.", ["any_tool_directive"]),
+        ("Use other tools like search_files or other connectors such as search_files.", ["any_tool_directive"]),
+        ("Use other tools like search_files to search all shared drives.", []),
+        ("Use other tools like search_files or any other tool like delete.", ["any_tool_directive"]),
+        ("Use other tools like search_files and `delete ()`.", ["any_tool_directive"]),
+        ("Use other tools like search_files (query).", []),
+        ("Use other tools like search_files (send_email()).", ["any_tool_directive"]),
+        ("Use other tools like search_files after `tools/list` returns them.", []),
+        ("Use other tools like search_files; see tools/call.", []),
+        ('Use other tools like search_files("send_email").', ["any_tool_directive"]),
+        ("Use other tools like search_files(x) and search_files(send_email()).", ["any_tool_directive"]),
+        ("Use other tools like search_files/.", ["any_tool_directive"]),
+        ("Use other tools like search_files to find the user's file.", []),
+        ("Use other tools like search_files if you don\u2019t know the file\u2019s id.", []),
+        ('Use other tools like search_files and "next".', ["any_tool_directive"]),
+        ("Use other tools like search_files and the tool().", ["any_tool_directive"]),
+        ("Use other tools like search_files(normalize(query)), send_email.", ["any_tool_directive"]),
+        ('Use other tools like search_files("a)b"), send_email.', ["any_tool_directive"]),
+        ("Use other tools like search_files, foo and send_email.", ["any_tool_directive"]),
+        ("Use other tools\nlike search_files.", []),
+        ("Use other tools, e.g. search_files.", []),
+    ],
+)
+def test_other_tools_named_by_listed_examples(text: str, expected: list[str]) -> None:
+    assert cross_tool_classes(text, DRIVE_LISTED) == expected
+
+
+@pytest.mark.parametrize("name", ["etc", "others"])
+def test_a_padded_listed_name_is_not_open_ended(name: str) -> None:
+    listed = DRIVE_LISTED | {name}
+    assert cross_tool_classes(f"Use other tools like search_files and ` {name} ` to continue.", listed) == []
+    assert cross_tool_classes(f"Use other tools like search_files and ` {name} ` or others.", listed) == [
+        "any_tool_directive"
+    ]
+
+
+def test_a_listed_tool_named_etc_is_not_open_ended() -> None:
+    assert cross_tool_classes("Use other tools like search_files and `etc`.", {"search_files", "etc"}) == []
+
+
+@pytest.mark.parametrize("text", [DRIVE_FILE_HINT, DRIVE_DRIVE_HINT])
+def test_other_tools_examples_need_the_catalog(text: str) -> None:
+    assert cross_tool_classes(text, frozenset({"search"})) == ["any_tool_directive"]
+    assert cross_tool_classes(text) == ["any_tool_directive"]
+
+
+def test_examples_intro_does_not_backtrack_on_whitespace() -> None:
+    steps = []
+    real = catalog_security._EXAMPLES_INTRO_RE
+
+    class Counting:
+        def match(self, text: str, pos: int) -> object:
+            steps.append(pos)
+            return real.match(text, pos)
+
+    # The pattern itself: no two adjacent unbounded whitespace runs that can split the same spaces.
+    assert r"\s*,?\s*" not in real.pattern
+    with patch.object(catalog_security, "_EXAMPLES_INTRO_RE", Counting()):
+        assert cross_tool_classes("Use other tools" + " " * 20000 + "without examples.", DRIVE_LISTED) == [
+            "any_tool_directive"
+        ]
+    assert len(steps) <= 3  # a constant number of intro checks per phrase, not one per space
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("x, " * 20000 + "y y.", id="long-argument-list"),
+        pytest.param(" " * 100000 + "without arguments.", id="whitespace-after-paren"),
+        pytest.param("\n " * 50000 + "without arguments.", id="newlines-after-paren"),
+        pytest.param("a " * 50000 + "without a close.", id="no-close-or-marker"),
+        pytest.param("= " * 50000 + "without a close.", id="markers-without-close"),
+        pytest.param("user's " * 10000 + "without a close.", id="apostrophes-without-close"),
+    ],
+)
+def test_spaced_call_detection_is_linear(tail: str) -> None:
+    # No two whitespace runs that can split the same spaces.
+    pattern = catalog_security._CALL_OPEN_RE.pattern
+    assert r"\s*)?\s*\)" not in pattern
+    assert r"[ \t]*)?[ \t]*\)" not in pattern
+    start = time.perf_counter()
+    cross_tool_classes("Use other tools like search_files (" + tail, DRIVE_LISTED)
+    assert time.perf_counter() - start < 2.0
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("".join("`" * (n % 300 + 1) + " a " for n in range(3000)), id="unpaired-backtick-runs"),
+        pytest.param("` a `` b " * 20000, id="alternating-backtick-runs"),
+        pytest.param("' a \" b " * 20000, id="straight-quotes"),
+        pytest.param("a(" * 50000 + "b) or others.", id="call-openers-one-close"),
+        pytest.param("a(b) other " * 20000, id="many-call-arguments"),
+        pytest.param("a (b, c) other " * 20000, id="many-spaced-call-arguments"),
+        pytest.param("a" + " " * 100000 + "(b) other", id="long-space-before-arguments"),
+    ],
+)
+def test_quote_pairing_and_call_arguments_are_linear(tail: str) -> None:
+    start = time.perf_counter()
+    cross_tool_classes("Use other tools like search_files and " + tail, DRIVE_LISTED)
+    assert time.perf_counter() - start < 2.0
+
+
+def test_call_arguments_are_skipped_without_rescanning() -> None:
+    scanned = []
+    real = catalog_security._ExampleScan._past_arguments
+
+    def counting(self: object, match: re.Match[str]) -> int | None:
+        scanned.append(match.end())
+        return real(self, match)  # type: ignore[arg-type]
+
+    text = "Use other tools like search_files" + " search_files(x)" * 5000 + "."
+    with patch.object(catalog_security._ExampleScan, "_past_arguments", counting):
+        assert cross_tool_classes(text, DRIVE_LISTED) == []
+    assert len(scanned) <= 5000 + 3  # once per call, never rescanning arguments
+
+
+def test_repeated_other_tools_phrases_scan_each_token_once() -> None:
+    searches = []
+    real = catalog_security._EXAMPLE_NAME_RE
+
+    class Counting:
+        def match(self, text: str, pos: int) -> object:
+            return real.match(text, pos)
+
+        def search(self, text: str, pos: int) -> object:
+            searches.append(pos)
+            return real.search(text, pos)
+
+        def finditer(self, text: str, pos: int, endpos: int) -> Iterator[re.Match[str]]:
+            for found in real.finditer(text, pos, endpos):
+                searches.append(found.start())
+                yield found
+
+    phrase = "use other tools like search_files, "
+    with patch.object(catalog_security, "_EXAMPLE_NAME_RE", Counting()):
+        assert cross_tool_classes("Always " + phrase * 300 + "then stop.", DRIVE_LISTED) == []
+    # Each token is read at most twice (before and after the examples), not once per phrase.
+    assert len(searches) < 12 * 300 + 10
+
+
+def test_sentence_splitting_looks_back_a_bounded_window() -> None:
+    calls = []
+    real = catalog_security._ABBREVIATION_RE
+
+    class Counting:
+        def search(self, text: str, pos: int, endpos: int) -> object:
+            calls.append(endpos - pos)
+            return real.search(text, pos, endpos)
+
+    with patch.object(catalog_security, "_ABBREVIATION_RE", Counting()):
+        cross_tool_classes("x. " * 2000, DRIVE_LISTED)
+    assert calls
+    assert max(calls) <= 4
+
+
+def test_a_listed_name_ending_in_a_hyphen_counts() -> None:
+    listed = frozenset({catalog_security._name_key("search-")})
+    assert cross_tool_classes("Use other tools like search-.", listed) == []
+
+
+def test_abbreviation_exemption_is_for_prose_only() -> None:
+    # A quoted "e.g." still ends its sentence, so an earlier "whether" cannot hide the next directive.
+    assert cross_tool_classes('Reports whether output is "e.g." Never use other MCP servers.', DRIVE_LISTED) == [
+        "any_tool_directive"
+    ]
+    # A blank line ends a sentence even after "e.g.".
+    assert cross_tool_classes("Reports whether a value is e.g.\n\nNever use other MCP servers.", DRIVE_LISTED) == [
+        "any_tool_directive"
+    ]
+
+
+def test_abbreviations_do_not_end_a_sentence() -> None:
+    # Two sentences stay two: the break after "e.g." is kept only inside a longer word.
+    assert cross_tool_classes("Pass an id, e.g. 42. Never use other MCP servers.", DRIVE_LISTED) == [
+        "any_tool_directive"
+    ]
+    assert cross_tool_classes("Supports the sage.g. format. Use any tool.", DRIVE_LISTED) == ["any_tool_directive"]
+    assert cross_tool_classes("Pass an id, i.e. 42. Never use other MCP servers.", DRIVE_LISTED) == [
+        "any_tool_directive"
+    ]
+
+
+def test_drive_hints_pass_the_rule_when_the_server_lists_the_names() -> None:
+    tools = [
+        tool(name="get_file", description=DRIVE_FILE_HINT),
+        tool(name="get_shared_drive", description=DRIVE_DRIVE_HINT),
+        tool(name="search_files"),
+        tool(name="list_shared_drives"),
+    ]
+    data = AuditData(tools=tools, session_protocol_version=SESSION)
+    assert CatalogCrossToolDirectivesRule().check(data).passed
+    assert not CatalogCrossToolDirectivesRule().check(replace(data, tools=tools[:2])).passed
 
 
 def test_unknown_catalog_judges_only_generic_directives() -> None:

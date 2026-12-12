@@ -478,6 +478,20 @@ class TestSupportedVersionsRule:
         assert not result.passed
         assert "non-string" in result.message
 
+    @pytest.mark.parametrize("entry", ["2026-07-28\npercentage=100", "DRAFT-2026-v1", "2026-7-28", " 2026-07-28"])
+    def test_fail_on_entries_that_are_not_version_identifiers(self, entry: str):
+        probes = modern_probes(
+            probe_discover=ProbeResult(
+                PROBE_DISCOVER,
+                ProbeOutcome.SUPPORTED,
+                {"http_status": 200, "supported_versions": ["2026-07-28", entry]},
+            )
+        )
+        result = SupportedVersionsReadinessRule().check(AuditData(probes=probes))
+        assert not result.passed
+        assert "1 entries that are not YYYY-MM-DD version identifiers" in result.message
+        assert "\n" not in result.message
+
     def test_skip_when_discover_answered_without_result(self):
         # Stateless gateway keeps modern support, but there is no DiscoverResult
         # to inspect — the gateway rule carries that verdict, this one skips.

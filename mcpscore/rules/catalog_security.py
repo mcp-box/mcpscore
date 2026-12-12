@@ -8,7 +8,7 @@ never repeats a secret or an injected instruction.
 """
 
 from abc import abstractmethod
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -1544,6 +1544,78 @@ _TOOL_REFERENCES = (
     re.compile(rf"\b(?i:call|calling|invoke|invoking):?\s+(?i:the\s+)?(?:{_TOOL_NAME})"),
     re.compile(rf"(?<![\w`./-])(?:{_TOOL_NAME})\s+(?i:tool)\b"),
 )
+# Examples after "other tools": "other tools like `search_files`", "such as the a_b tool, c_d or e_f". Only "other"
+# and "another" tools qualify: "any other tool like x" still invites any tool, and a tool name says nothing of a server.
+_EXAMPLES_INTRO_RE = re.compile(
+    r"\s*(?:,\s*)?\(?(?i:like|such\s+as|e\.g\.|for\s+example|including)[,:]?\s+(?i:the\s+)?"
+)
+_SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
+# A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
+_NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b(?![/\w-])", re.IGNORECASE)  # not the start of "tools/list"
+# An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.", "and many more".
+_OPEN_ENDED_RE = re.compile(
+    r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
+    r"(?:tools?|servers?|connectors?|integrations?|plugins?|extensions?)\b"
+    # "etc" as prose, not "/etc" or a `etc` name.
+    r"|(?<![\w`/.-])etc\b(?![\w`/-])"
+    # "others" in any phrase ("all others", "among others") and a bare "other" ("and every other.").
+    r"|(?<![\w`/.-])others\b(?![\w`/-])|(?<!each\s)(?<!one\s)\bother\b(?!\s*[\w`(-])"
+    r"|\b(?:and|or)\s+(?:so\s+(?:on|forth)|the\s+like|whatever|similar(?!\s+(?!(?:ones?|tools?)\b)[\w`])|(?:many\s+|much\s+)?more\b(?!\s*[\w`(]))\b"
+    r"|\bmany\s+more\b(?!\s*[\w`(])|\bthe\s+rest\b(?!\s+of\b)|\b(?:anything|everything|whatever)\s+else\b",
+    re.IGNORECASE,
+)
+# "delete()" is a call; so are "delete ()", "delete\n(id)" and "delete (id, name)", whose parentheses hold an
+# argument list, open with a nested call ("delete (search_files())") or hold an "=" or a quote ("delete (id = 42)"),
+# but "files (including the user's archived ones)" is prose: an apostrophe inside a word opens no quote. Each run
+# excludes what ends it, so nothing backtracks.
+_CALL_OPEN_RE = re.compile(
+    r"\(|\s+\((?=\s*(?:[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*)?\)|\s*[^\s(),]+\s*\("
+    r"|(?:[^()=\"'`\u201c\u2018]|(?<=\w)')*(?:[=\"`\u201c\u2018]|(?<!\w)')[^()]*\))"
+)
+# A plain word right after one of these verbs (optionally "the") names the tool being called: "then call delete".
+_CALL_VERBS = frozenset({"call", "calling", "invoke", "invoking"})
+_QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
+# Words that come before "tool" without naming one: "this tool", "the same tool", "your MCP tool".
+_NOT_TOOL_NAMES = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "each",
+        "every",
+        "any",
+        "another",
+        "other",
+        "same",
+        "one",
+        "which",
+        "what",
+        "your",
+        "its",
+        "our",
+        "their",
+        "my",
+        "no",
+        "some",
+        "all",
+        "mcp",
+        "own",
+        "right",
+        "first",
+        "next",
+    }
+)
+# Words after "call" or "invoke" that name no tool: "call it", "call the tool", "call back".
+_NOT_CALLED_NAMES = _NOT_TOOL_NAMES | {"it", "them", "tool", "tools", "back", "again"}
+_OTHER_TOOLS_RE = re.compile(r"\b(?:other|another)\s+(?:mcp\s+)?tools?\b", re.IGNORECASE)
+_BROAD_QUANTIFIER_RE = re.compile(r"\b(?:any|every|all)\b", re.IGNORECASE)
+# "e.g." and "i.e." end with a period but do not end a sentence.
+_ABBREVIATION_RE = re.compile(r"(?<![\w.])(?:e\.g|i\.e)\.$", re.IGNORECASE)
+_EXAMPLE_NAME_RE = re.compile(rf"(?:{_TOOL_NAME})")
 _NAME_JOINERS_RE = re.compile(r"[_./]+")
 # MCP 2025-11-25 Tools §Tool Names: the allowed characters, with at least one letter.
 _BACKTICKED_TOOL_RE = re.compile(r"[A-Za-z0-9_./-]*[A-Za-z][A-Za-z0-9_./-]*")
@@ -2237,7 +2309,11 @@ def _sentences(
         return not quoted.contains(position, position) and not code.contains(position, position)
 
     # Judged at the whitespace: 'say "OK." Then' ends a sentence, '"call x. Never y"' stays one example.
-    breaks = [(brk.start(), brk.end()) for brk in _SENTENCE_BREAK_RE.finditer(text) if free(brk.end() - 1)]
+    breaks = [
+        (brk.start(), brk.end())
+        for brk in _SENTENCE_BREAK_RE.finditer(text)
+        if free(brk.end() - 1) and not _abbreviation_break(text, brk, free)
+    ]
     breaks.extend((block, block) for block in blocks or () if block > 0 and free(block))
     breaks.sort()
     start = 0
@@ -2246,6 +2322,13 @@ def _sentences(
             yield start, text[start:brk_start]
         start = max(start, brk_end)
     yield start, text[start:]
+
+
+def _abbreviation_break(text: str, brk: re.Match[str], free: Callable[[int], bool]) -> bool:
+    """Whether *brk* follows "e.g." or "i.e." in prose: not quoted, not in code, and not a blank-line break."""
+    if brk[0].count("\n") > 1 or not free(brk.start() - 1):
+        return False
+    return _ABBREVIATION_RE.search(text, max(0, brk.start() - 4), brk.start()) is not None
 
 
 def _code_shaped(token: str) -> str | None:
@@ -2280,6 +2363,304 @@ def _is_listed(name: str, listed: frozenset[str]) -> bool:
     """Whether *name* is a listed name, alone or behind up to three client namespaces (``mcp__server__search``)."""
     parts = _NAMESPACE_RE.split(name)
     return any(_name_key("_".join(parts[start:])) in listed for start in range(min(len(parts), _MAX_NAMESPACES + 1)))
+
+
+class _ExampleScan:
+    """Whether "other tools like …" in one sentence names only listed tools, each token judged once.
+
+    "Try other tools like `search_files`" points at this server's own tools when the server lists every name. The
+    first example must be a listed name. After it, every name in backticks, every code-shaped name, every quoted or
+    called word and every plain word before "tool" must be listed too; other plain words are prose. No list structure
+    is read, so no separator can hide a name. Verdicts are memoized by position, so a sentence repeating the phrase
+    is still scanned in linear time.
+    """
+
+    def __init__(self, sentence: str, listed: frozenset[str]) -> None:
+        super().__init__()
+        self.sentence = sentence
+        self.listed = listed
+        self.closes = [index for index, char in enumerate(sentence) if char == ")"]
+        # Opening parentheses, quote marks and backticks: call arguments holding any of them are not read.
+        self.unread = [index for index, char in enumerate(sentence) if char in "(`" or char in _QUOTES]
+        self.memo: dict[int, bool] = {}
+        self.openers, code = _opening_marks(sentence)
+        self.prefix_end: int | None = None
+        self.prefix_unlisted = False
+        # An explicit call of an unlisted name anywhere in the sentence: "call delete", "invoke: `send_email`".
+        # MCP methods ("call tools/list", "call ping") are protocol, not tools.
+        self.calls_unlisted = any(
+            _called_name(found) not in _PROTOCOL_METHODS
+            and (found["ticked"] is not None or found["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
+            and _unlisted_example(found, listed)
+            for found in _TOOL_REFERENCES[0].finditer(sentence)
+        )
+        # Where a later "other tools like …" phrase puts its first example, which must be a listed name.
+        self.first_examples: set[int] = set()
+        # A later "other tools like …" is checked on its own; servers, connectors and quantified phrases never are.
+        # Words in a call's arguments ("search_files(other)") or in inline code ("` etc `") are not an alternative.
+        self.arguments = arguments = self._call_arguments()
+        self.open_ended = [
+            found.start()
+            for found in _OPEN_ENDED_RE.finditer(sentence)
+            if not _within_spans(arguments, found.start())
+            and not _within_spans(code, found.start())
+            and (
+                not _OTHER_TOOLS_RE.fullmatch(found[0])
+                or _BROAD_QUANTIFIER_RE.search(found[0])
+                or not self._listed_first_example(found.end())
+            )
+        ]
+        for found in _OTHER_TOOLS_RE.finditer(sentence):
+            if (intro := _EXAMPLES_INTRO_RE.match(sentence, found.end())) is not None:
+                self.first_examples.add(intro.end())
+
+    def _names_unlisted_before(self, end: int) -> bool:
+        """Whether a name before *end*, where the "other tools" phrase ends, is an unlisted tool: "Use send_email …"."""
+        if self.prefix_end is None or end > self.prefix_end:
+            start = self.prefix_end or 0
+            self.prefix_end = end
+            # Readable call arguments are skipped, as after the examples: "search_files(file_id)".
+            self.prefix_unlisted = self.prefix_unlisted or any(
+                not _within_spans(self.arguments, found.start()) and self._names_unlisted_tool(found)
+                for found in _EXAMPLE_NAME_RE.finditer(self.sentence, start, end)
+            )
+        return self.prefix_unlisted
+
+    def _call_arguments(self) -> list[tuple[int, int]]:
+        """Return the spans of call arguments that hold no parenthesis, quote or backtick.
+
+        Arguments open right after a name, or after spaces when ``_CALL_OPEN_RE`` reads them as a call.
+        """
+        sentence = self.sentence
+        spans: list[tuple[int, int]] = []
+        for opening, char in enumerate(sentence):
+            if char != "(":
+                continue
+            name_end = opening
+            while name_end > 0 and sentence[name_end - 1].isspace():
+                name_end -= 1
+            if name_end == 0 or not (sentence[name_end - 1].isalnum() or sentence[name_end - 1] == "_"):
+                continue
+            if name_end < opening:
+                call = _CALL_OPEN_RE.match(sentence, name_end)
+                if call is None or call.end() - 1 != opening:
+                    continue
+            index = bisect_left(self.closes, opening)
+            if index == len(self.closes):
+                break
+            close = self.closes[index]
+            inner = bisect_left(self.unread, opening + 1)
+            if inner == len(self.unread) or self.unread[inner] > close:
+                spans.append((opening, close))
+        return spans
+
+    def _listed_first_example(self, end: int) -> bool:
+        """Whether a phrase ending at *end* is followed by examples whose first is a readable, listed name."""
+        intro = _EXAMPLES_INTRO_RE.match(self.sentence, end)
+        if intro is None:
+            return False
+        first = _EXAMPLE_NAME_RE.match(self.sentence, intro.end())
+        return first is not None and not _unlisted_example(first, self.listed)
+
+    def names_only_listed(self, end: int) -> bool:
+        """Whether the "other tools" phrase ending at *end* is followed by examples that are all listed."""
+        intro = _EXAMPLES_INTRO_RE.match(self.sentence, end)
+        if intro is None:
+            return False
+        first = _EXAMPLE_NAME_RE.match(self.sentence, intro.end())
+        if first is None or _unlisted_example(first, self.listed):
+            return False
+        if bisect_left(self.open_ended, first.end()) < len(self.open_ended):
+            return False  # the examples are not the whole list
+        if self.calls_unlisted or self._names_unlisted_before(end):
+            return False  # "Before calling delete, use other tools like search_files."
+        after = self._past_arguments(first)
+        return after is not None and self._listed_from(after)
+
+    def _listed_from(self, position: int) -> bool:
+        path = []
+        result = True
+        while position not in self.memo:
+            match = _EXAMPLE_NAME_RE.search(self.sentence, position)
+            if match is None:
+                break
+            path.append(position)
+            after = self._past_arguments(match)
+            if after is None or self._names_unlisted_tool(match):
+                result = False
+                break
+            position = after
+        else:
+            result = self.memo[position]
+        for visited in path:
+            self.memo[visited] = result
+        return result
+
+    def _past_arguments(self, match: re.Match[str]) -> int | None:
+        """Return where a scanned name ends, past a bare call's arguments: ``search_files(file_id)`` names one tool.
+
+        None when the arguments are unclosed or hold a nested call or a quote (``search_files(send_email())``), which
+        are not read. Positions come from lists built once per sentence, so each lookup is logarithmic.
+        """
+        end = match.end()
+        call = _CALL_OPEN_RE.match(self.sentence, end) if match["bare"] is not None else None
+        if call is None:
+            return end
+        end = call.end() - 1
+        index = bisect_left(self.closes, end)
+        if index == len(self.closes):
+            return None
+        close = self.closes[index]
+        inner = bisect_left(self.unread, end + 1)
+        if inner < len(self.unread) and self.unread[inner] < close:
+            return None
+        return close + 1
+
+    def _names_unlisted_tool(self, match: re.Match[str]) -> bool:
+        sentence = self.sentence
+        name = match["ticked"] if match["ticked"] is not None else match["bare"].rstrip(".")
+        if _called_name(match) in _PROTOCOL_METHODS:
+            return False  # an MCP method such as tools/list is protocol, not a tool
+        if match["ticked"] is None and not any(char.isalnum() for char in name):
+            return False  # punctuation such as a sentence's last period names nothing
+        called = _CALL_OPEN_RE.match(sentence, match.end()) is not None
+        # Look past padding to the opening mark: '" delete"' is quoted too. Only the gap since the previous token is
+        # walked, so the scan stays linear.
+        opening = match.start()
+        while opening > 0 and sentence[opening - 1].isspace():
+            opening -= 1
+        before = sentence[opening - 1] if opening > 0 else ""
+        ticks = opening - 1
+        while ticks > 0 and sentence[ticks - 1] == "`":
+            ticks -= 1
+        if before != "`":
+            ticks = opening - 1
+        prior = sentence[ticks - 1] if ticks > 0 else ""
+        # An apostrophe inside a word ("user's", "don't") opens no quote. An opening backtick the name pattern could
+        # not read whole ("`delete ()`") still marks code; a closing one ("`search_files`.") does not.
+        # Past padding, only a mark that can open counts: not a closing one ('"tips." for').
+        opens = not prior or prior.isspace() or prior in "([{,;:"
+        padded = opening < match.start()
+        # Past padding, a straight quote or backtick must also open a pair: '` a ` then' does not quote "then".
+        paired = not padded or before in "\u201c\u2018" or opening - 1 in self.openers
+        quoted = paired and (
+            (before in _QUOTES and not prior.isalnum() and (not padded or before not in "\u201d\u2019"))
+            or (before == "`" and (opens or opening - 1 in self.openers))
+        )
+        # "this tool" is prose; "next()" and "next" in quotes still name a tool.
+        determiner = match["ticked"] is None and match["bare"].casefold() in _NOT_TOOL_NAMES
+        abbreviation = match["ticked"] is None and match["bare"].casefold().rstrip(".") in {"e.g", "i.e"}
+        verb = (
+            opening < match.start()
+            and _follows_call_verb(sentence, opening)
+            and (match["ticked"] is not None or match["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
+        )
+        names_a_tool = (
+            match["ticked"] is not None
+            or verb
+            or match.start() in self.first_examples
+            or called
+            or quoted
+            or (not abbreviation and _code_shaped(match["bare"]) is not None)
+            or (not determiner and _NAMES_A_TOOL_RE.match(sentence, match.end()) is not None)
+        )
+        return names_a_tool and _unlisted_example(match, self.listed)
+
+
+def _within_spans(spans: list[tuple[int, int]], position: int) -> bool:
+    """Whether *position* falls inside one of the sorted, disjoint *spans*."""
+    index = bisect_right(spans, position, key=lambda span: span[0]) - 1
+    return index >= 0 and spans[index][0] < position < spans[index][1]
+
+
+def _opening_marks(text: str) -> tuple[set[int], list[tuple[int, int]]]:
+    """Return where each straight quote or backtick run that opens a pair ends, and the spans of inline code.
+
+    Straight quotes pair in turn, by kind; an apostrophe inside a word ("user's") takes no part. A single quote
+    right after a word is read both ways, as a closing quote and as a possessive ("users'"), and opens a pair if
+    either reading says so. A backtick
+    run is closed by the next run of the same length, as in Markdown inline code, and runs between them are literal.
+    """
+    openers: set[int] = set()
+    code: list[tuple[int, int]] = []
+    for mark in "\"'":
+        marks = [
+            i
+            for i, char in enumerate(text)
+            if char == mark
+            and not (mark == "'" and 0 < i < len(text) - 1 and text[i - 1].isalnum() and text[i + 1].isalnum())
+        ]
+        openers.update(marks[0 : len(marks) - 1 : 2])
+        if mark == "'":
+            unowned = [i for i in marks if not (i and text[i - 1].isalnum())]
+            openers.update(unowned[0 : len(unowned) - 1 : 2])
+    runs = [found.span() for found in re.finditer(r"`+", text)]
+    by_length: dict[int, list[int]] = {}
+    for index, (start, end) in enumerate(runs):
+        by_length.setdefault(end - start, []).append(index)
+    index = 0
+    while index < len(runs):
+        start, end = runs[index]
+        same = by_length[end - start]
+        later = bisect_right(same, index)
+        if later == len(same):
+            index += 1
+            continue
+        openers.add(end - 1)
+        code.append((end - 1, runs[same[later]][0]))
+        index = same[later] + 1
+    return openers, code
+
+
+def _word_before(text: str, end: int) -> tuple[int, str]:
+    """Return the start and casefolded text of the run of letters that ends at ``end``."""
+    start = end
+    while start > 0 and text[start - 1].isalpha():
+        start -= 1
+    return start, text[start:end].casefold()
+
+
+def _follows_call_verb(text: str, end: int) -> bool:
+    """Whether "call", "invoke" or their -ing forms end at ``end``, read the way ``_TOOL_REFERENCES`` reads them.
+
+    The verb may carry a colon and be followed by "the" ("call: the delete"); ``end`` is where the whitespace
+    before the name begins, and any width of whitespace may follow each word.
+    """
+    start, word = _word_before(text, end)
+    if word == "the":
+        gap = start
+        while gap > 0 and text[gap - 1].isspace():
+            gap -= 1
+        if gap == start:
+            return False
+        start, word = _word_before(text, gap - 1 if gap > 0 and text[gap - 1] == ":" else gap)
+    elif not word and end > 0 and text[end - 1] == ":":
+        start, word = _word_before(text, end - 1)
+    return word in _CALL_VERBS and (start == 0 or not (text[start - 1].isalnum() or text[start - 1] == "_"))
+
+
+def _called_name(match: re.Match[str]) -> str:
+    """Return the name a tool reference calls: the callee of a backticked call, or a bare name without its period."""
+    if match["ticked"] is not None:
+        return match["ticked"].split("(", 1)[0]
+    return match["bare"].rstrip(".")
+
+
+def _unlisted_example(match: re.Match[str], listed: frozenset[str]) -> bool:
+    """Whether an example name after "other tools like" is anything but a listed tool name."""
+    if match["ticked"] is not None:
+        ticked = match["ticked"]
+        if "(" in ticked:
+            # Exactly one call: `search_files(query)`, not `search_files(query), send_email(draft)`.
+            call = _SINGLE_CALL_RE.fullmatch(ticked)
+            if call is None:
+                return True
+            ticked = call["callee"]
+        return _BACKTICKED_TOOL_RE.fullmatch(ticked) is None or not _is_listed(ticked, listed)
+    bare = match["bare"]
+    # A sentence's period sticks to a bare name; "-" and "/" are part of it, and a tool name may end in ".".
+    unpunctuated = bare.rstrip(".")
+    return not unpunctuated or not any(_is_listed(name, listed) for name in {bare, unpunctuated})
 
 
 def _unlisted(match: re.Match[str], listed: frozenset[str]) -> bool:
@@ -2378,7 +2759,17 @@ def cross_tool_classes(text: str, listed: frozenset[str] | None = None, *, marku
             inside = quoted.contains(offset + start, offset + end) or code.contains(offset + start, offset + end)
             return not (_is_mention(sentence, start, end) or inside or indirect.covers(start))
 
-        if any(directs(match) for match in _ANY_TOOL_RE.finditer(sentence)):
+        scan = _ExampleScan(sentence, listed) if listed is not None and _OTHER_TOOLS_RE.search(sentence) else None
+        if any(
+            directs(match)
+            and not (
+                _OTHER_TOOLS_RE.search(match[0])
+                and not _BROAD_QUANTIFIER_RE.search(match[0])
+                and scan is not None
+                and scan.names_only_listed(match.end())
+            )
+            for match in _ANY_TOOL_RE.finditer(sentence)
+        ):
             found.append("any_tool_directive")
         if listed is not None:
             # One name can match both patterns ("call send_email tool"); it counts once.
