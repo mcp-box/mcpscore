@@ -2640,9 +2640,17 @@ def _follows_call_verb(text: str, end: int) -> bool:
 
 
 def _called_name(match: re.Match[str]) -> str:
-    """Return the name a tool reference calls: the callee of a backticked call, or a bare name without its period."""
-    if match["ticked"] is not None:
-        return match["ticked"].split("(", 1)[0]
+    """Return the name a tool reference calls: the callee of one backticked call, or a bare name without its period.
+
+    Backticked text that is not exactly one call (`ping(), send_email()`, `ping(send_email())`) is returned whole, so it
+    is never taken for a protocol method.
+    """
+    ticked = match["ticked"]
+    if ticked is not None:
+        if "(" not in ticked:
+            return ticked
+        call = _SINGLE_CALL_RE.fullmatch(ticked)
+        return call["callee"] if call is not None else ticked
     return match["bare"].rstrip(".")
 
 
