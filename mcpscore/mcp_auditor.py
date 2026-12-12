@@ -52,7 +52,7 @@ from .rules.base import (
 )
 from .rules.packaging import PACKAGING_GROUP
 from .skills import SkillsEvidence, collect_skills, declared_settings, skills_report, stateless_first_page
-from .spec import DRAFT, LATEST, Era
+from .spec import DRAFT, LATEST, Era, is_version_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -425,8 +425,10 @@ class MCPAuditor:
         if discover is not None and discover.payload is not None:
             payload = discover.payload
             supported = discover.details.get("supported_versions")
-            if isinstance(supported, list) and supported and all(isinstance(v, str) for v in supported):
-                self.audit_data.protocol_version = max(supported)
+            # Only YYYY-MM-DD identifiers are versions: the value is server-controlled and reaches the report.
+            versions = [v for v in supported if is_version_identifier(v)] if isinstance(supported, list) else []
+            if versions:
+                self.audit_data.protocol_version = max(versions)
             else:
                 self.audit_data.protocol_version = (DRAFT or LATEST).version
             self.audit_data.server_info = self._first_parseable(

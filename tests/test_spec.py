@@ -1,5 +1,7 @@
 from datetime import date
 
+import pytest
+
 from mcpscore import spec
 from mcpscore.enums import MCPProtocolVersion
 from mcpscore.spec import Lifecycle, SpecStatus
@@ -102,3 +104,20 @@ def test_schema_dialect_defined_only_from_2026():
             assert v.tool_schema_default_dialect is None
         else:
             assert v.tool_schema_default_dialect == "2020-12"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-07-28", True),
+        ("2026-07-28\n", False),
+        ("2026-07-28\npercentage=100", False),
+        ("DRAFT-2026-v1", False),
+        ("2026-7-28", False),
+        ("\uff12\uff10\uff12\uff16-07-28", False),
+        (20260728, False),
+        (None, False),
+    ],
+)
+def test_is_version_identifier(value: object, expected: bool) -> None:
+    assert spec.is_version_identifier(value) is expected

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The negotiated version of a modern server is now the newest `YYYY-MM-DD`
+  identifier in its `supportedVersions`; any other entry is ignored, so a
+  server can no longer put arbitrary text in the report's
+  `negotiated_version`. `readiness_2026_supported_versions` fails when an
+  entry is not a `YYYY-MM-DD` identifier (MCP Versioning).
 - `catalog_cross_tool_directives` no longer fails a server for "try using
   other tools like `search_files`" when every tool the sentence names is one
   the server lists. "Other tools" with no names, or naming a tool the server
