@@ -9,6 +9,12 @@ from mcpscore.enums import MCPTransportType
 from mcpscore.mcp_client import MCPClient
 
 
+@pytest.fixture(autouse=True)
+def no_status_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep these tests off the network: a bare SDK error otherwise sends one real request to recover a status."""
+    monkeypatch.setattr(MCPClient, "_recover_http_response", AsyncMock(return_value=None))
+
+
 class TestMCPClientHTTP:
     """Test MCPClient HTTP transport functionality."""
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The negotiated version of a modern server is now the newest `YYYY-MM-DD`
+  identifier in its `supportedVersions`; any other entry is ignored, so a
+  server can no longer put arbitrary text in the report's
+  `negotiated_version`. `readiness_2026_supported_versions` fails when an
+  entry is not a `YYYY-MM-DD` identifier (MCP Versioning).
+
 ## [1.35.0] - 2026-12-02
 
 mcpscore now fits CI test reports and severity gates. `--junit FILE` writes

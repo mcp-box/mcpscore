@@ -571,7 +571,8 @@ def test_version_list_messages_scrub_credentials_and_bound_values(rule_id):
     key = "supported" if rule_id == "readiness_2026_unsupported_version_error" else "supported_versions"
     data.probes[rule.probe_id].details[key] = ["HTTPS://user:Secret123@host/path?token=Token123", "工具🔎" * 50]
     result = rule.check(data)
-    assert result.passed
+    # Neither string is a YYYY-MM-DD identifier, which the supported-versions rule judges.
+    assert result.passed is (rule_id != "readiness_2026_supported_versions")
     assert "Secret123" not in json.dumps(result.to_dict())
     assert "Token123" not in json.dumps(result.to_dict())
     assert "[truncated]" in result.message
