@@ -2370,9 +2370,12 @@ def _declared_properties(schema: Any) -> dict[str, Any] | None:
 
 
 def _admits_objects(schema: Any) -> bool:
-    """Whether a property schema can take an object value, so its nested ``properties`` apply."""
+    """Whether a property schema can take an object value, so its nested ``properties`` apply.
+
+    True when the schema uses an unread keyword: under draft-07 a ``$ref`` overrides a sibling ``type``.
+    """
     declared = schema.get("type") if isinstance(schema, dict) else None
-    if declared is None:
+    if declared is None or any(keyword in schema for keyword in _UNREAD_KEYWORDS):
         return True
     return declared == "object" or (isinstance(declared, list) and "object" in declared)
 
@@ -2384,14 +2387,19 @@ def _holds_uninspected_objects(schema: Any) -> bool:
     return _holds_array_items(schema) or (_admits_objects(schema) and _declared_properties(schema) != {})
 
 
+_ITEM_KEYWORDS = ("additionalItems", "contains", "items", "prefixItems", "unevaluatedItems")
+
+
 def _holds_array_items(schema: Any) -> bool:
     """Whether a property schema describes array items or map values, where a per-entry key could sit."""
     if not isinstance(schema, dict):
         return False
-    if any(isinstance(schema.get(keyword), (dict, list)) for keyword in ("items", "prefixItems", "contains")):
+    if any(isinstance(schema.get(keyword), (dict, list)) for keyword in _ITEM_KEYWORDS):
         return True
-    values = schema.get("additionalProperties")
-    return isinstance(values, dict) and _holds_uninspected_objects(values)
+    return any(
+        isinstance(schema.get(keyword), dict) and _holds_uninspected_objects(schema[keyword])
+        for keyword in ("additionalProperties", "unevaluatedProperties")
+    )
 
 
 def _takes_idempotency_key(tool: Tool) -> bool | None:

@@ -518,6 +518,9 @@ def test_a_key_below_the_inspected_levels_is_not_judged():
         {"options": {"type": "object", "properties": {"lines": {"type": "array", "items": {"type": "object"}}}}},
         {"payouts": {"type": "object", "additionalProperties": {"properties": {"idempotency_key": {}}}}},
         {"batches": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object"}}}},
+        {"payouts": {"type": "object", "unevaluatedProperties": {"properties": {"idempotency_key": {}}}}},
+        {"payments": {"type": "array", "unevaluatedItems": {"properties": {"idempotency_key": {}}}}},
+        {"options": {"$ref": "#/definitions/options", "type": "string"}},
     ],
 )
 def test_keys_inside_array_items_are_not_judged(properties: dict[str, Any]):
