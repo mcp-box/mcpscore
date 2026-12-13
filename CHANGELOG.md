@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.36.0] - 2026-12-13
+
+Four rules are new. Servers whose tools declare no `outputSchema` now fail
+`tools_output_schema_present`, a LOW recommendation, and score a little
+lower; servers that declare one gain a point. The other three
+rules apply to few servers: payment tools that claim to be read-only,
+idempotent payment and send tools that take no idempotency key, and Agent
+Skills listings with two skills of the same name. Two fixes stop
+`catalog_cross_tool_directives` failing a server for naming its own tools
+and keep arbitrary text out of the reported negotiated version.
+
 ### Added
 
 - `skills_names_unique` (LOW): a server that publishes Agent Skills fails
@@ -48,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to commit SHAs, check out with `persist-credentials: false`, set
   `timeout-minutes` and say to run pull request code on GitHub-hosted
   runners only.
+
+### Changed
+
+- Dependencies refreshed: cryptography 51.0.1, httpx2 and httpcore2 2.18.1,
+  idna 3.22, opentelemetry-api 1.46.1, sse-starlette 3.7.3 and uvicorn
+  0.56.0. The `mcp==2.3.0` pin is unchanged; it is the latest SDK.
 
 ## [1.35.0] - 2026-12-02
 
@@ -2836,7 +2853,8 @@ declared is graded.
 - Transport rule: SSE transport support detection.
 - Tools rules: unique names and valid name format checks.
 
-[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.35.0...HEAD
+[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.36.0...HEAD
+[1.36.0]: https://github.com/mcp-box/mcpscore/compare/v1.35.0...v1.36.0
 [1.35.0]: https://github.com/mcp-box/mcpscore/compare/v1.34.1...v1.35.0
 [1.34.1]: https://github.com/mcp-box/mcpscore/compare/v1.34.0...v1.34.1
 [1.34.0]: https://github.com/mcp-box/mcpscore/compare/v1.33.0...v1.34.0
