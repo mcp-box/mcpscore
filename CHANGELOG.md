@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names SHOULD be unique within a server's listing (§Names); one skill
   listed under two spellings of its URI is not a collision, and an
   incomplete listing is not judged.
+- `tools_output_schema_present` (LOW, an optional quality recommendation):
+  lists the tools that declare no `outputSchema`. The schema is optional
+  (Tools §Output Schema), but it gives clients the type of a tool's
+  structured result, which clients that run code against tool results
+  depend on. Applies from 2025-06-18, when the field was added.
 
 ### Fixed
 
