@@ -422,7 +422,24 @@ def test_a_key_next_to_an_unread_property_still_counts():
 def test_a_plain_schema_without_a_key_fails():
     input_schema = {
         "type": "object",
-        "properties": {"amount": {"type": "integer"}, "options": OPTIONS_WITH_KEY | {"properties": {"note": {}}}},
+        "properties": {
+            "amount": {"type": "integer"},
+            "memo": True,
+            "options": OPTIONS_WITH_KEY | {"properties": {"note": {}}},
+        },
     }
+    result = ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)]))
+    assert not result.passed
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"idempotency_key": False},
+        {"options": {"type": "object", "properties": {"request_id": False}}},
+    ],
+)
+def test_a_key_no_caller_can_supply_does_not_count(properties: dict[str, Any]):
+    input_schema = {"type": "object", "properties": properties}
     result = ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)]))
     assert not result.passed

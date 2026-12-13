@@ -2344,8 +2344,9 @@ _UNREAD_KEYWORDS = (
 )
 
 
-def _is_idempotency_key(name: str) -> bool:
-    return "".join(char for char in name.lower() if char.isalnum()) in _IDEMPOTENCY_KEYS
+def _is_idempotency_key(name: str, schema: Any) -> bool:
+    """Whether a property is an idempotency key a caller can supply: a known name whose schema is not ``false``."""
+    return schema is not False and "".join(char for char in name.lower() if char.isalnum()) in _IDEMPOTENCY_KEYS
 
 
 def _declared_properties(schema: Any) -> dict[str, Any] | None:
@@ -2368,12 +2369,12 @@ def _takes_idempotency_key(tool: Tool) -> bool | None:
         return None
     unreadable = False
     for name, schema in properties.items():
-        if _is_idempotency_key(name):
+        if _is_idempotency_key(name, schema):
             return True
         nested = _declared_properties(schema)
         if nested is None:
             unreadable = True
-        elif any(_is_idempotency_key(key) for key in nested):
+        elif any(_is_idempotency_key(key, value) for key, value in nested.items()):
             return True
     return None if unreadable else False
 
