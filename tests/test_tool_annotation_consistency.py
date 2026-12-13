@@ -572,3 +572,11 @@ def test_a_map_of_strings_still_fails():
 def test_arrays_and_maps_of_scalars_still_fail(properties: dict[str, Any]):
     data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": properties})])
     assert not ToolsAnnotationsIdempotencyKeyRule().check(data).passed
+
+
+def test_deeply_nested_arrays_are_bounded_and_not_judged():
+    nested: dict[str, Any] = {"type": "string"}
+    for _ in range(5000):
+        nested = {"type": "array", "items": nested}
+    data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": {"rows": nested}})])
+    assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE

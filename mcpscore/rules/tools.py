@@ -2434,17 +2434,23 @@ def _admits_type(schema: Any, kind: str) -> bool:
     return declared == kind or (isinstance(declared, list) and kind in declared)
 
 
-def _holds_uninspected_objects(schema: Any) -> bool:
-    """Whether a property schema can hold objects this check does not read: array items, or a nested object."""
+def _holds_uninspected_objects(schema: Any, depth: int = 0) -> bool:
+    """Whether a property schema can hold objects this check does not read: array items, or a nested object.
+
+    Past ``_MAX_CONTAINER_DEPTH`` nested arrays or maps, the schema is assumed to hold one.
+    """
     if not isinstance(schema, dict):
         return False
-    return _holds_array_items(schema) or (_admits_objects(schema) and _declared_properties(schema) != {})
+    if depth > _MAX_CONTAINER_DEPTH:
+        return True
+    return _holds_array_items(schema, depth) or (_admits_objects(schema) and _declared_properties(schema) != {})
 
 
 _ITEM_KEYWORDS = ("additionalItems", "contains", "items", "prefixItems", "unevaluatedItems")
+_MAX_CONTAINER_DEPTH = 8
 
 
-def _holds_array_items(schema: Any) -> bool:
+def _holds_array_items(schema: Any, depth: int = 0) -> bool:
     """Whether a property schema describes array items or map values, where a per-entry key could sit."""
     if not isinstance(schema, dict):
         return False
@@ -2456,7 +2462,7 @@ def _holds_array_items(schema: Any) -> bool:
         value = schema.get(keyword)
         entries.extend(value if isinstance(value, list) else [value])
     # Scalar entries ("recipients": an array of strings) cannot carry a key.
-    return any(_holds_uninspected_objects(entry) for entry in entries)
+    return any(_holds_uninspected_objects(entry, depth + 1) for entry in entries)
 
 
 def _takes_idempotency_key(tool: Tool) -> bool | None:
