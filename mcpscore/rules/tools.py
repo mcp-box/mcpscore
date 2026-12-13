@@ -2385,10 +2385,13 @@ def _holds_uninspected_objects(schema: Any) -> bool:
 
 
 def _holds_array_items(schema: Any) -> bool:
-    """Whether a property schema describes array items, where a per-item key could sit."""
-    return isinstance(schema, dict) and any(
-        isinstance(schema.get(keyword), (dict, list)) for keyword in ("items", "prefixItems", "contains")
-    )
+    """Whether a property schema describes array items or map values, where a per-entry key could sit."""
+    if not isinstance(schema, dict):
+        return False
+    if any(isinstance(schema.get(keyword), (dict, list)) for keyword in ("items", "prefixItems", "contains")):
+        return True
+    values = schema.get("additionalProperties")
+    return isinstance(values, dict) and _admits_objects(values) and _declared_properties(values) != {}
 
 
 def _takes_idempotency_key(tool: Tool) -> bool | None:
