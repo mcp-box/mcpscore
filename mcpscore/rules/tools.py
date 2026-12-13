@@ -2318,30 +2318,79 @@ _IDEMPOTENCY_KEYS = frozenset(
         "dedupkey",
         "deduplicationid",
         "deduplicationkey",
+        "idempotencyid",
         "idempotencykey",
         "idempotencytoken",
         "requestid",
     }
 )
+# Composition and local references are followed this deep; a deeper or unresolvable schema is left unjudged.
+_MAX_KEY_SEARCH_DEPTH = 4
+_COMPOSITION_KEYWORDS = ("allOf", "anyOf", "oneOf")
 
 
-def _is_idempotency_key(name: object) -> bool:
-    normal = "".join(char for char in name.lower() if char.isalnum()) if isinstance(name, str) else ""
-    return normal in _IDEMPOTENCY_KEYS or "idempotency" in normal
+def _is_idempotency_key(name: str) -> bool:
+    return "".join(char for char in name.lower() if char.isalnum()) in _IDEMPOTENCY_KEYS
 
 
-def _takes_idempotency_key(tool: Tool) -> bool:
-    """Whether ``inputSchema`` has an idempotency-key property at the top level or one object level down."""
-    properties = tool.input_schema.get("properties") if isinstance(tool.input_schema, dict) else None
-    if not isinstance(properties, dict):
-        return False
+def _local_ref(root: dict[str, Any], ref: object) -> Any:
+    """Resolve a ``#/...`` JSON Pointer within *root*, or return None when it is not one or points nowhere."""
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return None
+    target: Any = root
+    for token in ref[2:].split("/"):
+        token = token.replace("~1", "/").replace("~0", "~")
+        if not isinstance(target, dict) or token not in target:
+            return None
+        target = target[token]
+    return target
+
+
+def _property_schemas(schema: Any, root: dict[str, Any], depth: int = 0) -> dict[str, Any] | None:
+    """Return the properties *schema* declares, through composition and local refs; None when not readable."""
+    if depth > _MAX_KEY_SEARCH_DEPTH:
+        return None
+    if not isinstance(schema, dict):
+        return {}
+    found: dict[str, Any] = {}
+    if "$ref" in schema:
+        target = _local_ref(root, schema["$ref"])
+        resolved = None if target is None else _property_schemas(target, root, depth + 1)
+        if resolved is None:
+            return None
+        found.update(resolved)
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        found.update(properties)
+    for keyword in _COMPOSITION_KEYWORDS:
+        members = schema.get(keyword)
+        for member in members if isinstance(members, list) else []:
+            nested = _property_schemas(member, root, depth + 1)
+            if nested is None:
+                return None
+            found.update(nested)
+    return found
+
+
+def _takes_idempotency_key(tool: Tool) -> bool | None:
+    """Whether ``inputSchema`` declares an idempotency-key property, at the top level or one object level down.
+
+    None when the schema uses a reference or composition this check cannot follow, so the tool is left unjudged.
+    """
+    root = tool.input_schema if isinstance(tool.input_schema, dict) else {}
+    properties = _property_schemas(root, root)
+    if properties is None:
+        return None
+    unreadable = False
     for name, schema in properties.items():
         if _is_idempotency_key(name):
             return True
-        nested = schema.get("properties") if isinstance(schema, dict) else None
-        if isinstance(nested, dict) and any(_is_idempotency_key(key) for key in nested):
+        nested = _property_schemas(schema, root, 1)
+        if nested is None:
+            unreadable = True
+        elif any(_is_idempotency_key(key) for key in nested):
             return True
-    return False
+    return None if unreadable else False
 
 
 @register_rule
@@ -2369,6 +2418,7 @@ class ToolsAnnotationsIdempotencyKeyRule(_AnnotationConsistencyRule):
             (moves_money(tool) or sends_outbound(tool))
             and _hint(tool, "idempotent_hint") is True
             and _hint(tool, "read_only_hint") is not True
+            and _takes_idempotency_key(tool) is not None
         )
 
     def _check_tools(self, tools: list[Tool]) -> RuleResult:
@@ -2380,7 +2430,7 @@ class ToolsAnnotationsIdempotencyKeyRule(_AnnotationConsistencyRule):
             RuleResult with the check outcome
 
         """
-        unkeyed = [tool.name for tool in tools if self._in_scope(tool) and not _takes_idempotency_key(tool)]
+        unkeyed = [tool.name for tool in tools if self._in_scope(tool) and _takes_idempotency_key(tool) is False]
         passed = not unkeyed
         return catalog_result(
             rule_name=self.rule_name,
@@ -2402,7 +2452,7 @@ class ToolsAnnotationsIdempotencyKeyRule(_AnnotationConsistencyRule):
                 "/inputSchema/properties",
                 "idempotent_tool_without_key",
                 "an idempotency key input for a tool a client may retry",
-                lambda tool: self._in_scope(tool) and not _takes_idempotency_key(tool),
+                lambda tool: self._in_scope(tool) and _takes_idempotency_key(tool) is False,
             ),
             recommendation=True,
         )

@@ -242,6 +242,10 @@ def test_names_that_do_not_move_money(name: str):
         ("get_sent_message", False),
         ("list_sent", False),
         ("create_signature_template", False),
+        ("get_signature_request", False),
+        ("list_signature_requests", False),
+        ("delete_signature_request", False),
+        ("cancel_signature_request", False),
     ],
 )
 def test_outbound_send_names(name: str, sends: bool):
@@ -339,3 +343,57 @@ class TestToolsAnnotationsIdempotencyKeyRule:
             )
         )
         assert not result.passed
+
+
+def schema_tool(name: str, input_schema: dict[str, Any]) -> Tool:
+    return Tool(name=name, inputSchema=input_schema, annotations=ToolAnnotations(idempotent_hint=True))
+
+
+@pytest.mark.parametrize("control", ["disable_idempotency", "idempotency_ttl", "idempotent"])
+def test_idempotency_controls_are_not_keys(control: str):
+    result = ToolsAnnotationsIdempotencyKeyRule().check(
+        AuditData(tools=[keyed("send_message", control, idempotent_hint=True)])
+    )
+    assert not result.passed
+
+
+@pytest.mark.parametrize(
+    "input_schema",
+    [
+        {"type": "object", "allOf": [{"properties": {"idempotency_key": {"type": "string"}}}]},
+        {
+            "type": "object",
+            "$ref": "#/$defs/base",
+            "$defs": {"base": {"properties": {"request_id": {"type": "string"}}}},
+        },
+        {
+            "type": "object",
+            "properties": {"options": {"$ref": "#/$defs/options"}},
+            "$defs": {"options": {"type": "object", "properties": {"idempotencyKey": {"type": "string"}}}},
+        },
+    ],
+)
+def test_keys_behind_composition_and_local_refs_are_found(input_schema: dict[str, Any]):
+    assert (
+        ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)])).passed
+    )
+
+
+@pytest.mark.parametrize(
+    "input_schema",
+    [
+        {"type": "object", "$ref": "https://example.com/schemas/charge.json"},
+        {"type": "object", "allOf": [{"$ref": "#/$defs/missing"}]},
+        {"type": "object", "properties": {"options": {"$ref": "#/$defs/missing"}}},
+        {"type": "object", "$ref": "#/$defs/loop", "$defs": {"loop": {"$ref": "#/$defs/loop"}}},
+    ],
+)
+def test_schemas_that_cannot_be_followed_are_not_judged(input_schema: dict[str, Any]):
+    data = AuditData(tools=[schema_tool("charge_card", input_schema)])
+    assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE
+
+
+def test_a_readable_composed_schema_without_a_key_fails():
+    input_schema = {"type": "object", "anyOf": [{"properties": {"amount": {"type": "integer"}}}, True]}
+    result = ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)]))
+    assert not result.passed
