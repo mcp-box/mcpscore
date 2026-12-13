@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Tools §Output Schema), but it gives clients the type of a tool's
   structured result, which clients that run code against tool results
   depend on. Applies from 2025-06-18, when the field was added.
+- `tools_annotations_money_declared` (MEDIUM): a tool whose name says it
+  moves money (`charge_card`, `refund_payment`, `create_payout`,
+  `transfer_funds`) fails when it declares `readOnlyHint: true`. Preparing a
+  payment (`draft_payment`, `quote_transfer`), reading money data
+  (`list_charges`) and money words used as nouns (`pay_period`,
+  `create_payment_link`) are not judged.
+- `tools_annotations_idempotency_key` (LOW, an optional quality
+  recommendation): a payment or send tool (`send_message`,
+  `create_signature_request`) that declares `idempotentHint: true` should
+  take an idempotency-key input, since a client may retry it after a timeout.
 
 ### Fixed
 
