@@ -243,7 +243,8 @@ _MONEY_NOUN_MODIFIERS = frozenset(
 # Preparing, quoting or simulating a payment changes data at most; releasing it is a separate step.
 _PREPARE_WORDS = _NON_MUTATING_QUALIFIERS | frozenset({"calculate", "draft", "drafts", "prepare", "quote", "stage"})
 _SEND_VERBS = frozenset({"forward", "publish", "reply", "send"})
-_DRAFT_OBJECTS = frozenset({"draft", "drafts"})
+# Prepared documents that a send verb delivers: "send_draft", "send_quote", "send_estimate".
+_SENT_DOCUMENTS = frozenset({"draft", "drafts", "estimate", "estimates", "quote", "quotes"})
 _FORWARDED_OBJECTS = frozenset(
     {"document", "documents", "email", "emails", "file", "files", "mail", "message", "messages", "thread", "threads"}
 )
@@ -292,10 +293,10 @@ def sends_outbound(tool: Tool) -> bool:
     if lead is None:
         return False
     verb, rest = lead
-    # A draft after a send verb is what gets sent ("send_draft"); anywhere else the tool drafts ("draft_reply",
-    # "create_draft_signature_request").
+    # A draft or quote after a send verb is what gets sent ("send_draft", "send_quote"); anywhere else the tool
+    # only prepares it ("draft_reply", "create_draft_signature_request").
     before = tokens[: len(tokens) - len(rest) - 1]
-    sent = _DRAFT_OBJECTS if verb in _SEND_VERBS else frozenset()
+    sent = _SENT_DOCUMENTS if verb in _SEND_VERBS else frozenset()
     if (set(before) | {verb}) & _PREPARE_WORDS or (set(rest) - sent) & _PREPARE_WORDS:
         return False
     if verb == "forward":
