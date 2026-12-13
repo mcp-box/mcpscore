@@ -521,9 +521,15 @@ def test_a_key_below_the_inspected_levels_is_not_judged():
     "properties",
     [
         {"payments": {"type": "array", "items": {"properties": {"idempotency_key": {"type": "string"}}}}},
-        {"options": {"type": "object", "properties": {"lines": {"type": "array", "items": {"type": "object"}}}}},
+        {
+            "options": {
+                "type": "object",
+                "properties": {"lines": {"type": "array", "items": {"properties": {"id": {}}}}},
+            }
+        },
+        {"lines": {"type": "array", "prefixItems": [{"type": "string"}, {"properties": {"request_id": {}}}]}},
         {"payouts": {"type": "object", "additionalProperties": {"properties": {"idempotency_key": {}}}}},
-        {"batches": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object"}}}},
+        {"batches": {"type": "object", "additionalProperties": {"type": "array", "items": {"properties": {"id": {}}}}}},
         {"payouts": {"type": "object", "unevaluatedProperties": {"properties": {"idempotency_key": {}}}}},
         {"payments": {"type": "array", "unevaluatedItems": {"properties": {"idempotency_key": {}}}}},
         {"options": {"$ref": "#/definitions/options", "type": "string"}},
@@ -546,5 +552,19 @@ def test_a_map_at_the_root_is_not_judged():
 
 def test_a_map_of_strings_still_fails():
     properties = {"metadata": {"type": "object", "additionalProperties": {"type": "string"}}}
+    data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": properties})])
+    assert not ToolsAnnotationsIdempotencyKeyRule().check(data).passed
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"recipients": {"type": "array", "items": {"type": "string"}}},
+        {"tags": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}]}},
+        {"options": {"type": "object", "properties": {"cc": {"type": "array", "items": {"type": "string"}}}}},
+        {"headers": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}}},
+    ],
+)
+def test_arrays_and_maps_of_scalars_still_fail(properties: dict[str, Any]):
     data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": properties})])
     assert not ToolsAnnotationsIdempotencyKeyRule().check(data).passed

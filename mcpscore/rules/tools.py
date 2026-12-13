@@ -2442,12 +2442,12 @@ def _holds_array_items(schema: Any) -> bool:
     """Whether a property schema describes array items or map values, where a per-entry key could sit."""
     if not isinstance(schema, dict):
         return False
-    if any(isinstance(schema.get(keyword), (dict, list)) for keyword in _ITEM_KEYWORDS):
-        return True
-    return any(
-        isinstance(schema.get(keyword), dict) and _holds_uninspected_objects(schema[keyword])
-        for keyword in ("additionalProperties", "unevaluatedProperties")
-    )
+    entries: list[Any] = []
+    for keyword in (*_ITEM_KEYWORDS, "additionalProperties", "unevaluatedProperties"):
+        value = schema.get(keyword)
+        entries.extend(value if isinstance(value, list) else [value])
+    # Scalar entries ("recipients": an array of strings) cannot carry a key.
+    return any(_holds_uninspected_objects(entry) for entry in entries)
 
 
 def _takes_idempotency_key(tool: Tool) -> bool | None:
