@@ -185,6 +185,8 @@ MONEY_MOVING = [
     "pay_invoice_with_payment_method",
     "send_money_to_user",
     "create_payout_batch",
+    "create_instant_payout",
+    "send_bulk_payments",
 ]
 NOT_MONEY_MOVING = [
     # A money word as a noun phrase, or a non-money object.
@@ -199,6 +201,9 @@ NOT_MONEY_MOVING = [
     "create_payment_receipt",
     "create_cash_account",
     "create_payment_request",
+    "create_report_for_payments",
+    "create_receipt_for_payment",
+    "create_new_report",
     # Reading money data.
     "list_charges",
     "get_refund",
@@ -255,6 +260,9 @@ def test_names_that_do_not_move_money(name: str):
         ("send_draft_preview", False),
         ("create_draft_signature_request", False),
         ("create_signature_request_draft", False),
+        ("create_signature_request_template", False),
+        ("request_signature_template", False),
+        ("create_signature_request_for_contract", True),
         ("weather_forecast", False),
         ("get_signature_request", False),
         ("list_signature_requests", False),
@@ -443,3 +451,19 @@ def test_a_key_no_caller_can_supply_does_not_count(properties: dict[str, Any]):
     input_schema = {"type": "object", "properties": properties}
     result = ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)]))
     assert not result.passed
+
+
+@pytest.mark.parametrize("declared", ["string", ["string", "null"]])
+def test_nested_keys_on_a_non_object_property_do_not_count(declared: Any):
+    options = {"type": declared, "properties": {"idempotency_key": {"type": "string"}}}
+    input_schema = {"type": "object", "properties": {"options": options}}
+    result = ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)]))
+    assert not result.passed
+
+
+def test_nested_keys_on_an_object_or_null_property_count():
+    options = {"type": ["object", "null"], "properties": {"idempotency_key": {"type": "string"}}}
+    input_schema = {"type": "object", "properties": {"options": options}}
+    assert (
+        ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)])).passed
+    )

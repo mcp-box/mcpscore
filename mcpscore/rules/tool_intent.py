@@ -236,6 +236,10 @@ _RELEASE_VERBS = _MONEY_VERBS | frozenset(
 _MONEY_NOUN_CONTINUATIONS = frozenset(
     {"batch", "for", "from", "now", "on", "order", "orders", "to", "using", "via", "with"}
 )
+# One word that may stand between the verb and the money noun: "create_instant_payout", "send_bulk_payments".
+_MONEY_NOUN_MODIFIERS = frozenset(
+    {"ach", "bulk", "domestic", "instant", "international", "new", "outbound", "outgoing", "recurring", "scheduled"}
+)
 # Preparing, quoting or simulating a payment changes data at most; releasing it is a separate step.
 _PREPARE_WORDS = _NON_MUTATING_QUALIFIERS | frozenset({"calculate", "draft", "drafts", "prepare", "quote", "stage"})
 _SEND_VERBS = frozenset({"forward", "publish", "reply", "send"})
@@ -243,6 +247,11 @@ _DRAFT_OBJECTS = frozenset({"draft", "drafts"})
 # Verbs that start a signature request ("create_signature_request"); reading or cancelling one sends nothing.
 _SIGNATURE_REQUEST_VERBS = frozenset({"create", "send", "submit"})
 _LEAD_VERBS = _ALL_VERBS | _RELEASE_VERBS | _SEND_VERBS | frozenset({"request"})
+
+
+def _ends_or_continues(after: list[str]) -> bool:
+    """Whether the object phrase ends here or goes on only with a continuation ("_to_user", "_order")."""
+    return not after or after[0] in _MONEY_NOUN_CONTINUATIONS
 
 
 def _lead(tokens: list[str]) -> tuple[str, list[str]] | None:
@@ -265,11 +274,12 @@ def moves_money(tool: Tool) -> bool:
     # A money verb with its object decides first: "charge_card_with_payment_method" charges a card.
     if verb in _MONEY_VERBS and (not rest or rest[0] in _MONEY_VERB_OBJECTS):
         return True
-    for position, token in enumerate(rest):
-        if token in _MONEY_NOUNS:
-            following = rest[position + 1 : position + 2]
-            return not following or following[0] in _MONEY_NOUN_CONTINUATIONS
-    return False
+    # Otherwise the money noun must be the verb's object, after at most one modifier ("create_instant_payout"):
+    # "create_report_for_payments" creates a report.
+    start = 1 if rest[:1] and rest[0] in _MONEY_NOUN_MODIFIERS else 0
+    if len(rest) <= start or rest[start] not in _MONEY_NOUNS:
+        return False
+    return _ends_or_continues(rest[start + 1 :])
 
 
 def sends_outbound(tool: Tool) -> bool:
@@ -285,6 +295,12 @@ def sends_outbound(tool: Tool) -> bool:
     sent = _DRAFT_OBJECTS if verb in _SEND_VERBS else frozenset()
     if (set(before) | {verb}) & _PREPARE_WORDS or (set(rest) - sent) & _PREPARE_WORDS:
         return False
-    signature = "signature" in rest or "signatures" in rest
-    requested = verb == "request" or (verb in _SIGNATURE_REQUEST_VERBS and bool({"request", "requests"} & set(rest)))
-    return verb in _SEND_VERBS or (signature and requested)
+    if verb in _SEND_VERBS:
+        return True
+    # A signature request must be the object: "create_signature_request", not "create_signature_request_template".
+    if not rest or rest[0] not in {"signature", "signatures"}:
+        return False
+    if verb == "request":
+        return _ends_or_continues(rest[1:])
+    requested = verb in _SIGNATURE_REQUEST_VERBS and rest[1:2] in (["request"], ["requests"])
+    return requested and _ends_or_continues(rest[2:])

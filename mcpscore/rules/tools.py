@@ -2359,6 +2359,14 @@ def _declared_properties(schema: Any) -> dict[str, Any] | None:
     return properties if isinstance(properties, dict) else {}
 
 
+def _admits_objects(schema: Any) -> bool:
+    """Whether a property schema can take an object value, so its nested ``properties`` apply."""
+    declared = schema.get("type") if isinstance(schema, dict) else None
+    if declared is None:
+        return True
+    return declared == "object" or (isinstance(declared, list) and "object" in declared)
+
+
 def _takes_idempotency_key(tool: Tool) -> bool | None:
     """Whether ``inputSchema`` declares an idempotency-key property, at the top level or one object level down.
 
@@ -2371,7 +2379,7 @@ def _takes_idempotency_key(tool: Tool) -> bool | None:
     for name, schema in properties.items():
         if _is_idempotency_key(name, schema):
             return True
-        nested = _declared_properties(schema)
+        nested = _declared_properties(schema) if _admits_objects(schema) else {}
         if nested is None:
             unreadable = True
         elif any(_is_idempotency_key(key, value) for key, value in nested.items()):
