@@ -244,6 +244,9 @@ _MONEY_NOUN_MODIFIERS = frozenset(
 _PREPARE_WORDS = _NON_MUTATING_QUALIFIERS | frozenset({"calculate", "draft", "drafts", "prepare", "quote", "stage"})
 _SEND_VERBS = frozenset({"forward", "publish", "reply", "send"})
 _DRAFT_OBJECTS = frozenset({"draft", "drafts"})
+_FORWARDED_OBJECTS = frozenset(
+    {"document", "documents", "email", "emails", "file", "files", "mail", "message", "messages", "thread", "threads"}
+)
 # Verbs that start a signature request ("create_signature_request"); reading or cancelling one sends nothing.
 _SIGNATURE_REQUEST_VERBS = frozenset({"create", "send", "submit"})
 _LEAD_VERBS = _ALL_VERBS | _RELEASE_VERBS | _SEND_VERBS | frozenset({"request"})
@@ -295,6 +298,9 @@ def sends_outbound(tool: Tool) -> bool:
     sent = _DRAFT_OBJECTS if verb in _SEND_VERBS else frozenset()
     if (set(before) | {verb}) & _PREPARE_WORDS or (set(rest) - sent) & _PREPARE_WORDS:
         return False
+    if verb == "forward":
+        # "forward" also names computations ("forward_geocode", "forward_pass"); only forwarding mail counts.
+        return not rest or rest[0] in _FORWARDED_OBJECTS
     if verb in _SEND_VERBS:
         return True
     # A signature request must be the object: "create_signature_request", not "create_signature_request_template".
