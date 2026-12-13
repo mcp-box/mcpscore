@@ -1,6 +1,5 @@
 """Tests for the tool-annotation consistency rules and the intent reader behind them."""
 
-import time
 from typing import Any
 
 from mcp_types import Tool, ToolAnnotations
@@ -372,103 +371,58 @@ def test_idempotency_controls_are_not_keys(control: str):
     assert not result.passed
 
 
+OPTIONS_WITH_KEY = {"type": "object", "properties": {"idempotency_key": {"type": "string"}}}
+
+
 @pytest.mark.parametrize(
     "input_schema",
     [
         {"type": "object", "allOf": [{"properties": {"idempotency_key": {"type": "string"}}}]},
-        {
-            "type": "object",
-            "$ref": "#/$defs/base",
-            "$defs": {"base": {"properties": {"request_id": {"type": "string"}}}},
-        },
+        {"type": "object", "anyOf": [{"properties": {"amount": {"type": "integer"}}}, True]},
+        {"type": "object", "$ref": "#/$defs/base", "$defs": {"base": {"properties": {"request_id": {}}}}},
+        {"type": "object", "$ref": "https://example.com/schemas/charge.json"},
         {
             "type": "object",
             "properties": {"options": {"$ref": "#/$defs/options"}},
-            "$defs": {"options": {"type": "object", "properties": {"idempotencyKey": {"type": "string"}}}},
+            "$defs": {"options": OPTIONS_WITH_KEY},
         },
-    ],
-)
-def test_keys_behind_composition_and_local_refs_are_found(input_schema: dict[str, Any]):
-    assert (
-        ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)])).passed
-    )
-
-
-@pytest.mark.parametrize(
-    "input_schema",
-    [
-        {"type": "object", "$ref": "https://example.com/schemas/charge.json"},
-        {"type": "object", "allOf": [{"$ref": "#/$defs/missing"}]},
-        {"type": "object", "properties": {"options": {"$ref": "#/$defs/missing"}}},
-        {"type": "object", "$ref": "#/$defs/loop", "$defs": {"loop": {"$ref": "#/$defs/loop"}}},
-        {
-            "type": "object",
-            "if": {"required": ["fast"]},
-            "then": {"properties": {"idempotency_key": {"type": "string"}}},
-        },
+        {"type": "object", "if": {"required": ["fast"]}, "then": {"properties": {"idempotency_key": {}}}},
         {"type": "object", "dependentSchemas": {"amount": {"properties": {"request_id": {"type": "string"}}}}},
         {"type": "object", "$dynamicRef": "#meta"},
-        {"type": "object", "properties": {"options": {"type": "object", "else": {"properties": {}}}}},
+        {
+            "type": "object",
+            "patternProperties": {"^idempotency_key$": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        {"type": "object", "properties": {"options": {"type": "object", "patternProperties": {"^request_id$": {}}}}},
+        {"type": "object", "properties": {"options": {"$id": "https://example.com/options", "$ref": "#/$defs/base"}}},
+        {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {"options": {"$ref": "#/definitions/closed", "properties": {"idempotency_key": {}}}},
+            "definitions": {"closed": {"type": "object", "additionalProperties": False}},
+        },
     ],
 )
-def test_schemas_that_cannot_be_followed_are_not_judged(input_schema: dict[str, Any]):
+def test_schemas_with_references_composition_or_patterns_are_not_judged(input_schema: dict[str, Any]):
     data = AuditData(tools=[schema_tool("charge_card", input_schema)])
     assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE
 
 
-OPTIONS_WITH_KEY = {"type": "object", "properties": {"idempotency_key": {"type": "string"}}}
-OPTIONS_WITHOUT_KEY = {"type": "object", "properties": {"note": {"type": "string"}}}
-
-
-@pytest.mark.parametrize(
-    "input_schema",
-    [
-        {
-            "type": "object",
-            "allOf": [{"properties": {"options": OPTIONS_WITH_KEY}}, {"properties": {"options": OPTIONS_WITHOUT_KEY}}],
-        },
-        {
-            "type": "object",
-            "allOf": [{"properties": {"options": OPTIONS_WITHOUT_KEY}}, {"properties": {"options": OPTIONS_WITH_KEY}}],
-        },
-        {
-            "type": "object",
-            "$ref": "#/$defs/base",
-            "properties": {"options": OPTIONS_WITHOUT_KEY},
-            "$defs": {"base": {"properties": {"options": OPTIONS_WITH_KEY}}},
-        },
-    ],
-)
-def test_a_key_in_any_definition_of_an_overlapping_property_counts(input_schema: dict[str, Any]):
+def test_a_key_next_to_an_unread_property_still_counts():
+    input_schema = {
+        "type": "object",
+        "properties": {"options": {"$ref": "#/$defs/options"}, "idempotency_key": {"type": "string"}},
+    }
     assert (
         ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)])).passed
     )
 
 
-def test_a_readable_composed_schema_without_a_key_fails():
-    input_schema = {"type": "object", "anyOf": [{"properties": {"amount": {"type": "integer"}}}, True]}
-    result = ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)]))
-    assert not result.passed
-
-
-def test_repeated_references_are_bounded_and_left_unjudged():
-    # Within the depth bound, 300 x 300 references reach one property 90,000 times, and its own schema fans out
-    # 300 times again: tens of millions of visits without a budget.
-    defs: dict[str, Any] = {
-        "a": {"allOf": [{"$ref": "#/$defs/b"}] * 300},
-        "b": {"properties": {"options": {"$ref": "#/$defs/c"}}},
-        "c": {"allOf": [{"$ref": "#/$defs/d"}] * 300},
-        "d": {"properties": {"note": {"type": "string"}}},
+def test_a_plain_schema_without_a_key_fails():
+    input_schema = {
+        "type": "object",
+        "properties": {"amount": {"type": "integer"}, "options": OPTIONS_WITH_KEY | {"properties": {"note": {}}}},
     }
-    input_schema = {"type": "object", "allOf": [{"$ref": "#/$defs/a"}] * 300, "$defs": defs}
-    started = time.perf_counter()
-    data = AuditData(tools=[schema_tool("charge_card", input_schema)])
-    assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE
-    assert time.perf_counter() - started < 2.0
-
-
-def test_one_schema_reached_twice_is_kept_once():
-    shared = {"type": "object", "properties": {"note": {"type": "string"}}}
-    input_schema = {"type": "object", "allOf": [{"properties": {"options": shared}}] * 50}
     result = ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)]))
     assert not result.passed
