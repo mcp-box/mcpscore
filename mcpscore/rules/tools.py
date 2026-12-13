@@ -2336,6 +2336,7 @@ _UNREAD_KEYWORDS = (
     "anyOf",
     "const",
     "dependencies",
+    "dependentRequired",
     "dependentSchemas",
     "else",
     "enum",

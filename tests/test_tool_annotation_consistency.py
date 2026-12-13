@@ -483,6 +483,14 @@ def test_nested_keys_on_an_object_or_null_property_count():
         {"options": {"type": ["object", "null"], "const": None, "properties": {"idempotency_key": {}}}},
         {"options": {"type": ["object", "null"], "enum": [None], "properties": {"idempotency_key": {}}}},
         {"options": {"type": "object", "maxProperties": 0, "properties": {"idempotency_key": {}}}},
+        {
+            "options": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"idempotency_key": {}},
+                "dependentRequired": {"idempotency_key": ["missing"]},
+            }
+        },
     ],
 )
 def test_keys_behind_unread_constraints_are_not_judged(properties: dict[str, Any]):
