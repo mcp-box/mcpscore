@@ -472,3 +472,25 @@ def test_nested_keys_on_an_object_or_null_property_count():
     assert (
         ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)])).passed
     )
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"idempotency_key": {"not": {}}},
+        {"idempotency_key": {"$ref": "#/$defs/never"}},
+        {"options": {"type": "object", "properties": {"request_id": {"enum": []}}}},
+        {"options": {"type": ["object", "null"], "const": None, "properties": {"idempotency_key": {}}}},
+        {"options": {"type": ["object", "null"], "enum": [None], "properties": {"idempotency_key": {}}}},
+        {"options": {"type": "object", "maxProperties": 0, "properties": {"idempotency_key": {}}}},
+    ],
+)
+def test_keys_behind_unread_constraints_are_not_judged(properties: dict[str, Any]):
+    data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": properties})])
+    assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE
+
+
+def test_a_readable_key_wins_over_an_unread_one():
+    properties = {"request_id": {"not": {}}, "idempotency_key": {"type": "string"}}
+    data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": properties})])
+    assert ToolsAnnotationsIdempotencyKeyRule().check(data).passed

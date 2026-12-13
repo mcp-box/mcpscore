@@ -2324,8 +2324,9 @@ _IDEMPOTENCY_KEYS = frozenset(
         "requestid",
     }
 )
-# Keywords through which a schema can admit properties other than its plain "properties" (references, composition,
-# conditionals, patterns, a new resource scope). A schema using one is left unjudged rather than read wrongly.
+# Keywords that can change which values a schema admits beyond its plain "properties" and "type" (references,
+# composition, conditionals, patterns, value constraints, a new resource scope). A schema using one, as an object or
+# as the key itself, is left unjudged rather than read wrongly.
 _UNREAD_KEYWORDS = (
     "$dynamicRef",
     "$id",
@@ -2333,20 +2334,28 @@ _UNREAD_KEYWORDS = (
     "$ref",
     "allOf",
     "anyOf",
+    "const",
     "dependencies",
     "dependentSchemas",
     "else",
+    "enum",
     "if",
+    "maxProperties",
     "not",
     "oneOf",
     "patternProperties",
+    "propertyNames",
     "then",
 )
 
 
-def _is_idempotency_key(name: str, schema: Any) -> bool:
-    """Whether a property is an idempotency key a caller can supply: a known name whose schema is not ``false``."""
-    return schema is not False and "".join(char for char in name.lower() if char.isalnum()) in _IDEMPOTENCY_KEYS
+def _idempotency_key(name: str, schema: Any) -> bool | None:
+    """Whether a property is an idempotency key a caller can supply; None when its schema cannot be read."""
+    if "".join(char for char in name.lower() if char.isalnum()) not in _IDEMPOTENCY_KEYS or schema is False:
+        return False
+    if isinstance(schema, dict) and any(keyword in schema for keyword in _UNREAD_KEYWORDS):
+        return None
+    return True
 
 
 def _declared_properties(schema: Any) -> dict[str, Any] | None:
@@ -2370,21 +2379,23 @@ def _admits_objects(schema: Any) -> bool:
 def _takes_idempotency_key(tool: Tool) -> bool | None:
     """Whether ``inputSchema`` declares an idempotency-key property, at the top level or one object level down.
 
-    None when either level uses references, composition or patterns, so the tool is left unjudged.
+    None when either level, or a key's own schema, uses a keyword the check does not read, so the tool is left
+    unjudged.
     """
     properties = _declared_properties(tool.input_schema)
     if properties is None:
         return None
-    unreadable = False
+    found: set[bool | None] = set()
     for name, schema in properties.items():
-        if _is_idempotency_key(name, schema):
-            return True
+        found.add(_idempotency_key(name, schema))
         nested = _declared_properties(schema) if _admits_objects(schema) else {}
         if nested is None:
-            unreadable = True
-        elif any(_is_idempotency_key(key, value) for key, value in nested.items()):
-            return True
-    return None if unreadable else False
+            found.add(None)
+        else:
+            found.update(_idempotency_key(key, value) for key, value in nested.items())
+    if True in found:
+        return True
+    return None if None in found else False
 
 
 @register_rule
