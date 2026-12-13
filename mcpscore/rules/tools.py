@@ -21,7 +21,7 @@ from .base import (
 from .catalog_diagnostics import catalog_result, field_issue, fields, pointer_token
 from .icon_validation import find_invalid_icons, icon_issues
 from .registry import register_rule
-from .tool_intent import ToolIntent, tool_intent
+from .tool_intent import ToolIntent, moves_money, sends_outbound, tool_intent
 
 
 class ToolsBaseRule(BaseRule):
@@ -2246,6 +2246,163 @@ class ToolsAnnotationsHintsConsistentRule(_AnnotationConsistencyRule):
                 "read_only_tool_declared_destructive",
                 "no destructiveHint true on a read-only tool",
                 lambda tool: self._in_scope(tool) and _hint(tool, "destructive_hint") is True,
+            ),
+            recommendation=True,
+        )
+
+
+@register_rule
+class ToolsAnnotationsMoneyDeclaredRule(_AnnotationConsistencyRule):
+    """Medium check: a tool whose name says it moves money must not declare itself read-only.
+
+    readOnlyHint true says the tool does not modify its environment, so a client may call it without asking.
+    A tool that charges, pays out, refunds or transfers funds does the opposite.
+    """
+
+    rule_id = "tools_annotations_money_declared"
+    rule_order = 25
+
+    @property
+    def rule_name(self) -> str:
+        return "Tools - Money-moving tools must not be declared read-only"
+
+    @property
+    def severity(self) -> RuleSeverity:
+        return RuleSeverity.MEDIUM
+
+    def _in_scope(self, tool: Tool) -> bool:
+        return moves_money(tool)
+
+    def _check_tools(self, tools: list[Tool]) -> RuleResult:
+        """Medium check: Verify that no money-moving tool declares readOnlyHint true.
+
+        Args:
+            tools: The tools to validate
+        Returns:
+            RuleResult with the check outcome
+
+        """
+        understated = [tool.name for tool in tools if moves_money(tool) and _hint(tool, "read_only_hint") is True]
+        passed = not understated
+        return catalog_result(
+            rule_name=self.rule_name,
+            severity=self.severity,
+            passed=passed,
+            message=(
+                "✅ No money-moving tool is declared read-only"
+                if passed
+                else f"❌ Money-moving tools declared read-only: {len(understated)}"
+            ),
+            details={"understated_tools": understated},
+            suggested_fix=(
+                "Set readOnlyHint to false on tools that charge, pay out, refund or transfer funds, so clients "
+                "ask before calling them."
+            ),
+            issues=fields(
+                tools,
+                "tool",
+                "/annotations/readOnlyHint",
+                "money_tool_declared_read_only",
+                "readOnlyHint false for a tool that moves money",
+                lambda tool: moves_money(tool) and _hint(tool, "read_only_hint") is True,
+            ),
+        )
+
+
+# Input properties that let a caller make a retry safe: the server deduplicates calls that carry the same key.
+_IDEMPOTENCY_KEYS = frozenset(
+    {
+        "clientrequestid",
+        "clienttoken",
+        "dedupekey",
+        "dedupkey",
+        "deduplicationid",
+        "deduplicationkey",
+        "idempotencykey",
+        "idempotencytoken",
+        "requestid",
+    }
+)
+
+
+def _is_idempotency_key(name: object) -> bool:
+    normal = "".join(char for char in name.lower() if char.isalnum()) if isinstance(name, str) else ""
+    return normal in _IDEMPOTENCY_KEYS or "idempotency" in normal
+
+
+def _takes_idempotency_key(tool: Tool) -> bool:
+    """Whether ``inputSchema`` has an idempotency-key property at the top level or one object level down."""
+    properties = tool.input_schema.get("properties") if isinstance(tool.input_schema, dict) else None
+    if not isinstance(properties, dict):
+        return False
+    for name, schema in properties.items():
+        if _is_idempotency_key(name):
+            return True
+        nested = schema.get("properties") if isinstance(schema, dict) else None
+        if isinstance(nested, dict) and any(_is_idempotency_key(key) for key in nested):
+            return True
+    return False
+
+
+@register_rule
+class ToolsAnnotationsIdempotencyKeyRule(_AnnotationConsistencyRule):
+    """Low check: a payment or send tool that declares idempotentHint should take an idempotency key.
+
+    idempotentHint true tells a client that calling the tool again with the same arguments has no further effect,
+    so a client may retry it after a timeout. A charge or a sent message is only safe to retry when the server
+    deduplicates the calls, which takes a key the caller supplies.
+    """
+
+    rule_id = "tools_annotations_idempotency_key"
+    rule_order = 26
+
+    @property
+    def rule_name(self) -> str:
+        return "Tools - Idempotent payment and send tools should take an idempotency key"
+
+    @property
+    def severity(self) -> RuleSeverity:
+        return RuleSeverity.LOW
+
+    def _in_scope(self, tool: Tool) -> bool:
+        return (
+            (moves_money(tool) or sends_outbound(tool))
+            and _hint(tool, "idempotent_hint") is True
+            and _hint(tool, "read_only_hint") is not True
+        )
+
+    def _check_tools(self, tools: list[Tool]) -> RuleResult:
+        """Low check: Verify that idempotent payment and send tools expose an idempotency-key input.
+
+        Args:
+            tools: The tools to validate
+        Returns:
+            RuleResult with the check outcome
+
+        """
+        unkeyed = [tool.name for tool in tools if self._in_scope(tool) and not _takes_idempotency_key(tool)]
+        passed = not unkeyed
+        return catalog_result(
+            rule_name=self.rule_name,
+            severity=self.severity,
+            passed=passed,
+            message=(
+                "✅ Every idempotent payment or send tool takes an idempotency key"
+                if passed
+                else f"❌ Idempotent payment or send tools without an idempotency key: {len(unkeyed)}"
+            ),
+            details={"tools_without_idempotency_key": unkeyed},
+            suggested_fix=(
+                "Add an idempotency_key input that the server uses to deduplicate calls, or set idempotentHint to "
+                "false. A client may retry an idempotent tool after a timeout and charge or send twice."
+            ),
+            issues=fields(
+                tools,
+                "tool",
+                "/inputSchema/properties",
+                "idempotent_tool_without_key",
+                "an idempotency key input for a tool a client may retry",
+                lambda tool: self._in_scope(tool) and not _takes_idempotency_key(tool),
             ),
             recommendation=True,
         )

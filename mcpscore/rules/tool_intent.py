@@ -166,3 +166,135 @@ def tool_intent(tool: Tool) -> ToolIntent:
         if not changes and not _mentions_change(words):
             return ToolIntent.READ
     return ToolIntent.UNKNOWN
+
+
+# Money-moving and outbound-send intent, read from the tool name only. A tool is money-moving when its leading verb
+# releases a payment and its name says what moves: "charge_card", "refund_payment", "create_payout". Preparing one
+# ("draft_payment", "quote_transfer") moves nothing, and neither does a noun phrase ("payment_link", "pay_period").
+_MONEY_NOUNS = frozenset(
+    {
+        "cash",
+        "charge",
+        "charges",
+        "disbursement",
+        "disbursements",
+        "funds",
+        "money",
+        "payment",
+        "payments",
+        "payout",
+        "payouts",
+        "refund",
+        "refunds",
+        "remittance",
+        "wire",
+        "wires",
+    }
+)
+# Verbs that move money on their own, with no money noun: "charge_card", "pay_invoice", "refund".
+_MONEY_VERBS = frozenset({"charge", "disburse", "pay", "payout", "refund", "remit"})
+# Who or what such a verb acts on. Anything else after it is a noun phrase: "pay_period", "charge_history".
+_MONEY_VERB_OBJECTS = frozenset(
+    {
+        "bill",
+        "bills",
+        "beneficiary",
+        "card",
+        "contractor",
+        "customer",
+        "employee",
+        "invoice",
+        "invoices",
+        "merchant",
+        "order",
+        "recipient",
+        "supplier",
+        "user",
+        "vendor",
+    }
+)
+# Verbs that move money only with a money noun: "capture_payment", not "capture_screenshot".
+_RELEASE_VERBS = _MONEY_VERBS | frozenset(
+    {
+        "approve",
+        "capture",
+        "create",
+        "execute",
+        "initiate",
+        "issue",
+        "make",
+        "process",
+        "release",
+        "send",
+        "submit",
+        "transfer",
+        "withdraw",
+    }
+)
+# A money noun followed by one of these names a thing, not a payment: "create_payment_link".
+_MONEY_NOUN_TAILS = frozenset(
+    {
+        "detail",
+        "details",
+        "form",
+        "history",
+        "info",
+        "intent",
+        "intents",
+        "limit",
+        "limits",
+        "link",
+        "links",
+        "method",
+        "methods",
+        "page",
+        "plan",
+        "policy",
+        "profile",
+        "report",
+        "schedule",
+        "settings",
+        "status",
+        "summary",
+        "template",
+        "totals",
+    }
+)
+# Preparing, quoting or simulating a payment changes data at most; releasing it is a separate step.
+_PREPARE_WORDS = _NON_MUTATING_QUALIFIERS | frozenset({"calculate", "draft", "drafts", "prepare", "quote", "stage"})
+_SEND_VERBS = frozenset({"forward", "publish", "reply", "send"})
+_LEAD_VERBS = _ALL_VERBS | _RELEASE_VERBS | _SEND_VERBS | frozenset({"request"})
+
+
+def _lead(tokens: list[str]) -> tuple[str, list[str]] | None:
+    """Return the leading verb and the tokens after it; the verb may follow one namespace token."""
+    for position, token in enumerate(tokens[:2]):
+        if token in _LEAD_VERBS:
+            return token, tokens[position + 1 :]
+    return None
+
+
+def moves_money(tool: Tool) -> bool:
+    """Whether the tool's name says it releases a payment: charges, pays, refunds, transfers funds or pays out."""
+    tokens = _name_tokens(tool.name)
+    lead = _lead(tokens)
+    if lead is None or set(tokens) & _PREPARE_WORDS:
+        return False
+    verb, rest = lead
+    if verb not in _RELEASE_VERBS:
+        return False
+    for position, token in enumerate(rest):
+        if token in _MONEY_NOUNS:
+            return rest[position + 1 : position + 2] == [] or rest[position + 1] not in _MONEY_NOUN_TAILS
+    return verb in _MONEY_VERBS and (not rest or rest[0] in _MONEY_VERB_OBJECTS)
+
+
+def sends_outbound(tool: Tool) -> bool:
+    """Whether the tool's name says it sends something that cannot be unsent: a message, a post, a signature request."""
+    tokens = _name_tokens(tool.name)
+    lead = _lead(tokens)
+    if lead is None or set(tokens) & _PREPARE_WORDS:
+        return False
+    verb, rest = lead
+    signature = "signature" in rest or "signatures" in rest
+    return verb in _SEND_VERBS or (signature and (verb == "request" or bool({"request", "requests"} & set(rest))))

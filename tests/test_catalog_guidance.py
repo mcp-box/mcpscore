@@ -77,6 +77,18 @@ def failure_cases() -> list[tuple[str, AuditData, str, str]]:
             "drop destructiveHint",
         ),
         (
+            "annotations_money_declared",
+            [tool(name="charge_card", annotations=ToolAnnotations(read_only_hint=True))],
+            "/annotations/readOnlyHint",
+            "ask before calling them",
+        ),
+        (
+            "annotations_idempotency_key",
+            [tool(name="send_message", annotations=ToolAnnotations(idempotent_hint=True))],
+            "/inputSchema/properties",
+            "idempotency_key",
+        ),
+        (
             "execution_consistent",
             [tool(execution=ToolExecution(task_support="required"))],
             "/execution/taskSupport",
