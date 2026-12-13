@@ -563,6 +563,8 @@ def test_a_map_of_strings_still_fails():
         {"tags": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}]}},
         {"options": {"type": "object", "properties": {"cc": {"type": "array", "items": {"type": "string"}}}}},
         {"headers": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}}},
+        {"body": {"type": "string", "items": {"properties": {"request_id": {"type": "string"}}}}},
+        {"count": {"type": "integer", "additionalProperties": {"properties": {"request_id": {}}}}},
     ],
 )
 def test_arrays_and_maps_of_scalars_still_fail(properties: dict[str, Any]):

@@ -2418,14 +2418,19 @@ def _declared_properties(schema: Any) -> dict[str, Any] | None:
 
 
 def _admits_objects(schema: Any) -> bool:
-    """Whether a property schema can take an object value, so its nested ``properties`` apply.
+    """Whether a property schema can take an object value, so its nested ``properties`` apply."""
+    return _admits_type(schema, "object")
+
+
+def _admits_type(schema: Any, kind: str) -> bool:
+    """Whether a property schema can take a value of JSON type *kind*, so that type's keywords apply.
 
     True when the schema uses an unread keyword: under draft-07 a ``$ref`` overrides a sibling ``type``.
     """
     declared = schema.get("type") if isinstance(schema, dict) else None
     if declared is None or any(keyword in schema for keyword in _UNREAD_KEYWORDS):
         return True
-    return declared == "object" or (isinstance(declared, list) and "object" in declared)
+    return declared == kind or (isinstance(declared, list) and kind in declared)
 
 
 def _holds_uninspected_objects(schema: Any) -> bool:
@@ -2442,8 +2447,11 @@ def _holds_array_items(schema: Any) -> bool:
     """Whether a property schema describes array items or map values, where a per-entry key could sit."""
     if not isinstance(schema, dict):
         return False
+    keywords = (_ITEM_KEYWORDS if _admits_type(schema, "array") else ()) + (
+        ("additionalProperties", "unevaluatedProperties") if _admits_objects(schema) else ()
+    )
     entries: list[Any] = []
-    for keyword in (*_ITEM_KEYWORDS, "additionalProperties", "unevaluatedProperties"):
+    for keyword in keywords:
         value = schema.get(keyword)
         entries.extend(value if isinstance(value, list) else [value])
     # Scalar entries ("recipients": an array of strings) cannot carry a key.
