@@ -502,3 +502,10 @@ def test_a_readable_key_wins_over_an_unread_one():
     properties = {"request_id": {"not": {}}, "idempotency_key": {"type": "string"}}
     data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": properties})])
     assert ToolsAnnotationsIdempotencyKeyRule().check(data).passed
+
+
+def test_a_key_below_the_inspected_levels_is_not_judged():
+    retry = {"type": "object", "properties": {"idempotency_key": {"type": "string"}}}
+    options = {"type": "object", "properties": {"retry": retry}}
+    data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": {"options": options}})])
+    assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE

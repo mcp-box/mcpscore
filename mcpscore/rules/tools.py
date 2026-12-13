@@ -2394,6 +2394,9 @@ def _takes_idempotency_key(tool: Tool) -> bool | None:
             found.add(None)
         else:
             found.update(_idempotency_key(key, value) for key, value in nested.items())
+            # An object below this level is not inspected, so a key could sit inside it.
+            if any(_admits_objects(value) and _declared_properties(value) != {} for value in nested.values()):
+                found.add(None)
     if True in found:
         return True
     return None if None in found else False
