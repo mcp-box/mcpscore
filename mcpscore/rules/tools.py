@@ -2324,8 +2324,10 @@ _IDEMPOTENCY_KEYS = frozenset(
         "requestid",
     }
 )
-# Composition and local references are followed this deep; a deeper or unresolvable schema is left unjudged.
+# Composition and local references are followed this deep, visiting at most this many subschemas per tool; a
+# schema past either bound, or one that cannot be resolved, is left unjudged.
 _MAX_KEY_SEARCH_DEPTH = 4
+_MAX_KEY_SEARCH_VISITS = 256
 _COMPOSITION_KEYWORDS = ("allOf", "anyOf", "oneOf")
 # Keywords whose subschemas may declare properties this check does not read; a schema using one is left unjudged.
 _UNREAD_KEYWORDS = ("if", "then", "else", "dependentSchemas", "dependencies", "$dynamicRef", "$recursiveRef")
@@ -2348,13 +2350,17 @@ def _local_ref(root: dict[str, Any], ref: object) -> Any:
     return target
 
 
-def _property_schemas(schema: Any, root: dict[str, Any], depth: int = 0) -> dict[str, list[Any]] | None:
+def _property_schemas(
+    schema: Any, root: dict[str, Any], budget: list[int], depth: int = 0
+) -> dict[str, list[Any]] | None:
     """Return each property *schema* declares with every schema given for it, through composition and local refs.
 
-    A property defined in several places ("options" in two allOf members) keeps all its definitions. None when
-    the schema uses a reference this check cannot follow or nests too deep.
+    A property defined in several places ("options" in two allOf members) keeps all its definitions, once each.
+    None when the schema uses a reference this check cannot follow, nests too deep, or exhausts *budget*, the
+    subschema visits left, which keeps a schema of repeated references from multiplying the work.
     """
-    if depth > _MAX_KEY_SEARCH_DEPTH:
+    budget[0] -= 1
+    if depth > _MAX_KEY_SEARCH_DEPTH or budget[0] < 0:
         return None
     if not isinstance(schema, dict):
         return {}
@@ -2364,11 +2370,12 @@ def _property_schemas(schema: Any, root: dict[str, Any], depth: int = 0) -> dict
 
     def merge(more: dict[str, list[Any]]) -> None:
         for name, schemas in more.items():
-            found.setdefault(name, []).extend(schemas)
+            known = found.setdefault(name, [])
+            known.extend(schema for schema in schemas if all(schema is not seen for seen in known))
 
     if "$ref" in schema:
         target = _local_ref(root, schema["$ref"])
-        resolved = None if target is None else _property_schemas(target, root, depth + 1)
+        resolved = None if target is None else _property_schemas(target, root, budget, depth + 1)
         if resolved is None:
             return None
         merge(resolved)
@@ -2378,7 +2385,7 @@ def _property_schemas(schema: Any, root: dict[str, Any], depth: int = 0) -> dict
     for keyword in _COMPOSITION_KEYWORDS:
         members = schema.get(keyword)
         for member in members if isinstance(members, list) else []:
-            nested = _property_schemas(member, root, depth + 1)
+            nested = _property_schemas(member, root, budget, depth + 1)
             if nested is None:
                 return None
             merge(nested)
@@ -2391,7 +2398,8 @@ def _takes_idempotency_key(tool: Tool) -> bool | None:
     None when the schema uses a reference or composition this check cannot follow, so the tool is left unjudged.
     """
     root = tool.input_schema if isinstance(tool.input_schema, dict) else {}
-    properties = _property_schemas(root, root)
+    budget = [_MAX_KEY_SEARCH_VISITS]
+    properties = _property_schemas(root, root, budget)
     if properties is None:
         return None
     unreadable = False
@@ -2399,7 +2407,7 @@ def _takes_idempotency_key(tool: Tool) -> bool | None:
         if _is_idempotency_key(name):
             return True
         for schema in schemas:
-            nested = _property_schemas(schema, root, 1)
+            nested = _property_schemas(schema, root, budget, 1)
             if nested is None:
                 unreadable = True
             elif any(_is_idempotency_key(key) for key in nested):

@@ -1,5 +1,6 @@
 """Tests for the tool-annotation consistency rules and the intent reader behind them."""
 
+import time
 from typing import Any
 
 from mcp_types import Tool, ToolAnnotations
@@ -446,5 +447,28 @@ def test_a_key_in_any_definition_of_an_overlapping_property_counts(input_schema:
 
 def test_a_readable_composed_schema_without_a_key_fails():
     input_schema = {"type": "object", "anyOf": [{"properties": {"amount": {"type": "integer"}}}, True]}
+    result = ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)]))
+    assert not result.passed
+
+
+def test_repeated_references_are_bounded_and_left_unjudged():
+    # Within the depth bound, 300 x 300 references reach one property 90,000 times, and its own schema fans out
+    # 300 times again: tens of millions of visits without a budget.
+    defs: dict[str, Any] = {
+        "a": {"allOf": [{"$ref": "#/$defs/b"}] * 300},
+        "b": {"properties": {"options": {"$ref": "#/$defs/c"}}},
+        "c": {"allOf": [{"$ref": "#/$defs/d"}] * 300},
+        "d": {"properties": {"note": {"type": "string"}}},
+    }
+    input_schema = {"type": "object", "allOf": [{"$ref": "#/$defs/a"}] * 300, "$defs": defs}
+    started = time.perf_counter()
+    data = AuditData(tools=[schema_tool("charge_card", input_schema)])
+    assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE
+    assert time.perf_counter() - started < 2.0
+
+
+def test_one_schema_reached_twice_is_kept_once():
+    shared = {"type": "object", "properties": {"note": {"type": "string"}}}
+    input_schema = {"type": "object", "allOf": [{"properties": {"options": shared}}] * 50}
     result = ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)]))
     assert not result.passed
