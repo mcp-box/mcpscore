@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `skills_names_unique` (LOW): a server that publishes Agent Skills fails
+  when two skills in its listing share a name. The Skills extension says
+  names SHOULD be unique within a server's listing (§Names); one skill
+  listed under two spellings of its URI is not a collision, and an
+  incomplete listing is not judged.
 - `tools_output_schema_present` (LOW, an optional quality recommendation):
   lists the tools that declare no `outputSchema`. The schema is optional
   (Tools §Output Schema), but it gives clients the type of a tool's
