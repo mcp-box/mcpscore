@@ -253,6 +253,8 @@ def test_names_that_do_not_move_money(name: str):
         ("publish_draft", True),
         ("gmail_send_draft", True),
         ("send_draft_preview", False),
+        ("create_draft_signature_request", False),
+        ("create_signature_request_draft", False),
         ("weather_forecast", False),
         ("get_signature_request", False),
         ("list_signature_requests", False),

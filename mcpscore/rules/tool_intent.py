@@ -279,9 +279,11 @@ def sends_outbound(tool: Tool) -> bool:
     if lead is None:
         return False
     verb, rest = lead
-    # A draft after the verb is what gets sent ("send_draft"); before it, the tool drafts ("draft_reply").
+    # A draft after a send verb is what gets sent ("send_draft"); anywhere else the tool drafts ("draft_reply",
+    # "create_draft_signature_request").
     before = tokens[: len(tokens) - len(rest) - 1]
-    if (set(before) | {verb}) & _PREPARE_WORDS or (set(rest) - _DRAFT_OBJECTS) & _PREPARE_WORDS:
+    sent = _DRAFT_OBJECTS if verb in _SEND_VERBS else frozenset()
+    if (set(before) | {verb}) & _PREPARE_WORDS or (set(rest) - sent) & _PREPARE_WORDS:
         return False
     signature = "signature" in rest or "signatures" in rest
     requested = verb == "request" or (verb in _SIGNATURE_REQUEST_VERBS and bool({"request", "requests"} & set(rest)))
