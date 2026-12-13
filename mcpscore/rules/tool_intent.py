@@ -239,6 +239,7 @@ _MONEY_NOUN_CONTINUATIONS = frozenset(
 # Preparing, quoting or simulating a payment changes data at most; releasing it is a separate step.
 _PREPARE_WORDS = _NON_MUTATING_QUALIFIERS | frozenset({"calculate", "draft", "drafts", "prepare", "quote", "stage"})
 _SEND_VERBS = frozenset({"forward", "publish", "reply", "send"})
+_DRAFT_OBJECTS = frozenset({"draft", "drafts"})
 # Verbs that start a signature request ("create_signature_request"); reading or cancelling one sends nothing.
 _SIGNATURE_REQUEST_VERBS = frozenset({"create", "send", "submit"})
 _LEAD_VERBS = _ALL_VERBS | _RELEASE_VERBS | _SEND_VERBS | frozenset({"request"})
@@ -275,9 +276,13 @@ def sends_outbound(tool: Tool) -> bool:
     """Whether the tool's name says it sends something that cannot be unsent: a message, a post, a signature request."""
     tokens = _name_tokens(tool.name)
     lead = _lead(tokens)
-    if lead is None or set(tokens) & _PREPARE_WORDS:
+    if lead is None:
         return False
     verb, rest = lead
+    # A draft after the verb is what gets sent ("send_draft"); before it, the tool drafts ("draft_reply").
+    before = tokens[: len(tokens) - len(rest) - 1]
+    if (set(before) | {verb}) & _PREPARE_WORDS or (set(rest) - _DRAFT_OBJECTS) & _PREPARE_WORDS:
+        return False
     signature = "signature" in rest or "signatures" in rest
     requested = verb == "request" or (verb in _SIGNATURE_REQUEST_VERBS and bool({"request", "requests"} & set(rest)))
     return verb in _SEND_VERBS or (signature and requested)

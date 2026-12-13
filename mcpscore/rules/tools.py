@@ -2327,6 +2327,8 @@ _IDEMPOTENCY_KEYS = frozenset(
 # Composition and local references are followed this deep; a deeper or unresolvable schema is left unjudged.
 _MAX_KEY_SEARCH_DEPTH = 4
 _COMPOSITION_KEYWORDS = ("allOf", "anyOf", "oneOf")
+# Keywords whose subschemas may declare properties this check does not read; a schema using one is left unjudged.
+_UNREAD_KEYWORDS = ("if", "then", "else", "dependentSchemas", "dependencies", "$dynamicRef", "$recursiveRef")
 
 
 def _is_idempotency_key(name: str) -> bool:
@@ -2356,6 +2358,8 @@ def _property_schemas(schema: Any, root: dict[str, Any], depth: int = 0) -> dict
         return None
     if not isinstance(schema, dict):
         return {}
+    if any(keyword in schema for keyword in _UNREAD_KEYWORDS):
+        return None
     found: dict[str, list[Any]] = {}
 
     def merge(more: dict[str, list[Any]]) -> None:

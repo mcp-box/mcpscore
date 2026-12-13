@@ -249,6 +249,11 @@ def test_names_that_do_not_move_money(name: str):
         ("get_sent_message", False),
         ("list_sent", False),
         ("create_signature_template", False),
+        ("send_draft", True),
+        ("publish_draft", True),
+        ("gmail_send_draft", True),
+        ("send_draft_preview", False),
+        ("weather_forecast", False),
         ("get_signature_request", False),
         ("list_signature_requests", False),
         ("delete_signature_request", False),
@@ -393,6 +398,14 @@ def test_keys_behind_composition_and_local_refs_are_found(input_schema: dict[str
         {"type": "object", "allOf": [{"$ref": "#/$defs/missing"}]},
         {"type": "object", "properties": {"options": {"$ref": "#/$defs/missing"}}},
         {"type": "object", "$ref": "#/$defs/loop", "$defs": {"loop": {"$ref": "#/$defs/loop"}}},
+        {
+            "type": "object",
+            "if": {"required": ["fast"]},
+            "then": {"properties": {"idempotency_key": {"type": "string"}}},
+        },
+        {"type": "object", "dependentSchemas": {"amount": {"properties": {"request_id": {"type": "string"}}}}},
+        {"type": "object", "$dynamicRef": "#meta"},
+        {"type": "object", "properties": {"options": {"type": "object", "else": {"properties": {}}}}},
     ],
 )
 def test_schemas_that_cannot_be_followed_are_not_judged(input_schema: dict[str, Any]):
