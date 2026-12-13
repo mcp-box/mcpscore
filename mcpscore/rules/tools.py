@@ -2391,7 +2391,7 @@ def _holds_array_items(schema: Any) -> bool:
     if any(isinstance(schema.get(keyword), (dict, list)) for keyword in ("items", "prefixItems", "contains")):
         return True
     values = schema.get("additionalProperties")
-    return isinstance(values, dict) and _admits_objects(values) and _declared_properties(values) != {}
+    return isinstance(values, dict) and _holds_uninspected_objects(values)
 
 
 def _takes_idempotency_key(tool: Tool) -> bool | None:
@@ -2403,7 +2403,7 @@ def _takes_idempotency_key(tool: Tool) -> bool | None:
     properties = _declared_properties(tool.input_schema)
     if properties is None:
         return None
-    found: set[bool | None] = set()
+    found: set[bool | None] = {None} if _holds_array_items(tool.input_schema) else set()
     for name, schema in properties.items():
         found.add(_idempotency_key(name, schema))
         if _holds_array_items(schema):
