@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `tools_output_schema_present` (LOW, an optional quality recommendation):
+  lists the tools that declare no `outputSchema`. The schema is optional
+  (Tools §Output Schema), but it gives clients the type of a tool's
+  structured result, which clients that run code against tool results
+  depend on. Applies from 2025-06-18, when the field was added.
+
 ### Fixed
 
 - The negotiated version of a modern server is now the newest `YYYY-MM-DD`

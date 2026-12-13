@@ -1467,6 +1467,52 @@ class ToolsInputPropertiesDocumentedRule(ToolsBaseRule):
 
 
 @register_rule
+class ToolsOutputSchemaPresentRule(ToolsBaseRule):
+    """Low check: Encourage an ``outputSchema`` on every tool."""
+
+    rule_id = "tools_output_schema_present"
+    # Quality recommendation: outputSchema is optional ("Tools may also provide"). A declared schema gives clients
+    # the type of a tool's structured result; without one, code-executing clients see an untyped value.
+    basis = "MCP 2025-11-25 Tools §Output Schema (optional; structured results MUST conform when one is given)"
+    min_spec_version = "2025-06-18"
+    rule_order = 8
+
+    @property
+    def rule_name(self) -> str:
+        return "Tools - Output schema should be declared"
+
+    @property
+    def severity(self) -> RuleSeverity:
+        return RuleSeverity.LOW
+
+    def _check_tools(self, tools: list[Tool]) -> RuleResult:
+        """Find tools that declare no ``outputSchema``."""
+        missing = [(index, tool.name) for index, tool in enumerate(tools) if tool.output_schema is None]
+        passed = not missing
+        message = (
+            "✅ Every tool declares an outputSchema"
+            if passed
+            else f"❌ Number of tools without an outputSchema: {len(missing)} of {len(tools)}"
+        )
+        return catalog_result(
+            rule_name=self.rule_name,
+            severity=self.severity,
+            passed=passed,
+            message=message,
+            details={"tools_without_output_schema": [name for _, name in missing]},
+            suggested_fix=(
+                "Declare an outputSchema for each reported tool and return the result as structuredContent "
+                "that conforms to it, so clients that run code against tool results get a typed value."
+            ),
+            recommendation=True,
+            issues=(
+                field_issue("tool", index, "/outputSchema", "missing_output_schema", "an optional output schema")
+                for index, _ in missing
+            ),
+        )
+
+
+@register_rule
 class ToolsOutputPropertiesDocumentedRule(ToolsBaseRule):
     """Low check: Encourage descriptions for statically reachable output properties."""
 
