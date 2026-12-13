@@ -509,3 +509,15 @@ def test_a_key_below_the_inspected_levels_is_not_judged():
     options = {"type": "object", "properties": {"retry": retry}}
     data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": {"options": options}})])
     assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"payments": {"type": "array", "items": {"properties": {"idempotency_key": {"type": "string"}}}}},
+        {"options": {"type": "object", "properties": {"lines": {"type": "array", "items": {"type": "object"}}}}},
+    ],
+)
+def test_keys_inside_array_items_are_not_judged(properties: dict[str, Any]):
+    data = AuditData(tools=[schema_tool("charge_card", {"type": "object", "properties": properties})])
+    assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE

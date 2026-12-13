@@ -2377,6 +2377,20 @@ def _admits_objects(schema: Any) -> bool:
     return declared == "object" or (isinstance(declared, list) and "object" in declared)
 
 
+def _holds_uninspected_objects(schema: Any) -> bool:
+    """Whether a property schema can hold objects this check does not read: array items, or a nested object."""
+    if not isinstance(schema, dict):
+        return False
+    return _holds_array_items(schema) or (_admits_objects(schema) and _declared_properties(schema) != {})
+
+
+def _holds_array_items(schema: Any) -> bool:
+    """Whether a property schema describes array items, where a per-item key could sit."""
+    return isinstance(schema, dict) and any(
+        isinstance(schema.get(keyword), (dict, list)) for keyword in ("items", "prefixItems", "contains")
+    )
+
+
 def _takes_idempotency_key(tool: Tool) -> bool | None:
     """Whether ``inputSchema`` declares an idempotency-key property, at the top level or one object level down.
 
@@ -2389,13 +2403,15 @@ def _takes_idempotency_key(tool: Tool) -> bool | None:
     found: set[bool | None] = set()
     for name, schema in properties.items():
         found.add(_idempotency_key(name, schema))
+        if _holds_array_items(schema):
+            found.add(None)
         nested = _declared_properties(schema) if _admits_objects(schema) else {}
         if nested is None:
             found.add(None)
         else:
             found.update(_idempotency_key(key, value) for key, value in nested.items())
-            # An object below this level is not inspected, so a key could sit inside it.
-            if any(_admits_objects(value) and _declared_properties(value) != {} for value in nested.values()):
+            # Objects below this level, or in arrays, are not inspected, so a key could sit inside them.
+            if any(_holds_uninspected_objects(value) for value in nested.values()):
                 found.add(None)
     if True in found:
         return True
