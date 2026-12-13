@@ -10,6 +10,7 @@ from bisect import bisect_left
 from collections.abc import Iterator
 from typing import Any, ClassVar
 
+from ..diagnostics import quoted_preview
 from ..probes import ERROR_INVALID_PARAMS, PROBE_DISCOVER
 from ..report_evidence import report_evidence
 from ..skills import (
@@ -807,6 +808,78 @@ class SkillsNameValidRule(SkillsBaseRule):
             fix=(
                 "Rename the skill with lowercase letters, digits and single hyphens, at most 64 characters, not "
                 "starting or ending with a hyphen, and rename its directory to match."
+            ),
+            issues=issues,
+        )
+
+
+@register_rule
+class SkillsNamesUniqueRule(SkillsBaseRule):
+    """Low check: no two skills in a server's listing share a name."""
+
+    rule_id = "skills_names_unique"
+
+    def judges(self, entry: Any) -> bool:
+        """Judge entries with a string URI and a non-empty string frontmatter name."""
+        frontmatter = entry.get("frontmatter") if isinstance(entry, dict) else None
+        return (
+            isinstance(entry, dict)
+            and isinstance(entry.get("uri"), str)
+            and isinstance(frontmatter, dict)
+            and isinstance(frontmatter.get("name"), str)
+            and bool(frontmatter["name"])
+        )
+
+    basis = f"{SEP} §Names (names SHOULD be unique within a server's listing)"
+    rule_order = 7
+
+    @property
+    def rule_name(self) -> str:
+        return "Skills - Names Unique"
+
+    @property
+    def severity(self) -> RuleSeverity:
+        return RuleSeverity.LOW
+
+    def skip_reason(self, audit_data: AuditData) -> str | None:
+        """Skip when the listing is incomplete: the duplicate may be on a page that was never read."""
+        if reason := super().skip_reason(audit_data):
+            return reason
+        return SKIP_REASON_INSUFFICIENT_DATA if self._evidence(audit_data).list_incomplete else None
+
+    def check(self, audit_data: AuditData) -> RuleResult:
+        """Low check: every frontmatter name maps to one skill URI across the whole listing.
+
+        URIs are compared in RFC 3986 normal form, so one skill listed under two spellings is not a collision.
+        """
+        uris: dict[str, dict[str, int]] = {}
+        for index, entry in _entries(self._evidence(audit_data)):
+            if not self.judges(entry):
+                continue
+            uris.setdefault(entry["frontmatter"]["name"], {}).setdefault(normalize_uri(entry["uri"]), index)
+        duplicates = {name: indexes for name, indexes in uris.items() if len(indexes) > 1}
+        issues = [
+            {
+                **_issue(min(indexes.values()), "/frontmatter/name", "duplicate_name", "a name no other skill uses"),
+                "name": name,
+                "uris": sorted(indexes),
+            }
+            for name, indexes in duplicates.items()
+        ]
+        passed = not issues
+        return self._result(
+            passed=passed,
+            message="✅ Every skill in the listing has its own name"
+            if passed
+            else (
+                f"❌ Skill names shared by more than one skill ({len(duplicates)}): "
+                + ", ".join(quoted_preview(name) for name in list(duplicates)[:3])
+                + (f"; {len(duplicates) - 3} more" if len(duplicates) > 3 else "")
+            ),
+            details={},
+            fix=(
+                "Give each skill its own name. If skills at different paths are meant to share one, say in their "
+                "descriptions how they differ, so a host and a model can tell them apart without reading the path."
             ),
             issues=issues,
         )

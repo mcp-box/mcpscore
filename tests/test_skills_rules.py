@@ -165,6 +165,9 @@ def failure_cases() -> list[tuple[str, AuditData, str, str]]:
         ("skills_resources_manifest", data(unlisted), "/resources", "list each file once"),
         ("skills_name_matches_uri", data(moved), "/uri", "<prefix>/<name>/SKILL.md"),
         ("skills_name_valid", data(bad_name), "/frontmatter/name", "lowercase letters"),
+        ("skills_names_unique",
+         data(skill("refunds", prefix="acme/billing/"), skill("refunds", prefix="acme/support/")),
+         "/frontmatter/name", "Give each skill its own name"),
         ("skills_digest_integrity", data(tampered), "/resources/0/size", "Recompute each file's digest"),
         ("skills_frontmatter_matches", data(drifted), "/frontmatter", "parsing the served SKILL.md"),
         ("skills_references_resolve",
@@ -232,6 +235,7 @@ LOW_RULES = {
     "skills_skill_file_metadata",
     "skills_skill_file_length",
     "skills_allowed_tools_valid",
+    "skills_names_unique",
 }
 
 
@@ -367,6 +371,41 @@ def test_non_object_entry_and_overlong_description() -> None:
     )
     reasons = [issue["reason"] for issue in result.details["issues"]]
     assert reasons == ["not_an_object", "invalid_description"]
+
+
+def test_a_nested_skill_sharing_a_top_level_name_fails_and_lists_both_uris() -> None:
+    result = RULES["skills_names_unique"].check(data(skill("refunds"), skill("refunds", prefix="acme/billing/")))
+    assert not result.passed
+    assert result.details is not None
+    (issue,) = result.details["issues"]
+    assert issue["name"] == "refunds"
+    assert issue["uris"] == ["skill://acme/billing/refunds/SKILL.md", "skill://refunds/SKILL.md"]
+    assert "refunds" in result.message
+
+
+def test_distinct_names_and_one_skill_under_two_spellings_pass() -> None:
+    twice = skill("refunds", prefix="acme/")
+    respelled = {**twice, "uri": "SKILL://acme/refunds/SKILL.md"}
+    audit = data(skill("refunds", prefix="acme/"), skill("payouts", prefix="acme/"), respelled)
+    assert RULES["skills_names_unique"].check(audit).passed
+
+
+def test_many_shared_names_are_counted_and_the_first_three_named() -> None:
+    names = ["alpha", "bravo", "charlie", "delta"]
+    entries = [skill(name, prefix=prefix) for name in names for prefix in ("a/", "b/")]
+    unnamed = skill("echo")
+    del unnamed["frontmatter"]["name"]
+    result = RULES["skills_names_unique"].check(data(*entries, unnamed))
+    assert result.details is not None
+    assert len(result.details["issues"]) == 4
+    assert result.message.startswith("❌ Skill names shared by more than one skill (4): ")
+    assert "; 1 more" in result.message
+    assert "delta" not in result.message
+
+
+def test_names_unique_needs_the_whole_listing() -> None:
+    audit = data(skill("refunds"), list_incomplete=True)
+    assert RULES["skills_names_unique"].skip_reason(audit) == SKIP_REASON_INSUFFICIENT_DATA
 
 
 def test_uri_without_skill_md_fails_name_rule() -> None:

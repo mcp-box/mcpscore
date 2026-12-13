@@ -42,6 +42,7 @@ def failure_cases() -> list[tuple[str, AuditData, str, str]]:
         ("names_unique", [tool(), tool()], "/name", "distinct name"),
         ("names_valid_format", [tool(name="search customers")], "/name", "1-128"),
         ("title_present_in_all", [tool()], "/title", "title"),
+        ("output_schema_present", [tool()], "/outputSchema", "Declare an outputSchema"),
         ("description_present_in_all", [tool(description=" \t")], "/description", "when to use"),
         (
             "descriptions_unique",
@@ -316,7 +317,14 @@ def test_failure_inventory_covers_every_phase2_rule() -> None:
 
 def passing_data() -> AuditData:
     return AuditData(
-        tools=[tool(title="Search", description="Find reports.", annotations=ToolAnnotations(read_only_hint=True))],
+        tools=[
+            tool(
+                title="Search",
+                description="Find reports.",
+                annotations=ToolAnnotations(read_only_hint=True),
+                output_schema={"type": "object"},
+            )
+        ],
         resources=[Resource(name="r", uri="file:///r", title="Report", description="A report.")],
         resource_templates=[
             ResourceTemplate(name="r", uri_template="file:///{id}", title="Reports", description="Reports by ID.")

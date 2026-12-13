@@ -43,6 +43,7 @@ from mcpscore.rules.tools import (
     ToolsNamesUniqueRule,
     ToolsNamesValidFormatRule,
     ToolsOutputPropertiesDocumentedRule,
+    ToolsOutputSchemaPresentRule,
     ToolsOutputSchemaRootObjectRule,
     ToolsOutputSchemaValidRule,
     ToolsTitlePresentRule,
@@ -1031,6 +1032,47 @@ class TestToolsInputPropertiesDocumentedRule:
         result = ToolsInputPropertiesDocumentedRule().check(AuditData(tools=[tool]))
         assert result.passed is True
         assert result.details == {"undocumented_properties": []}
+
+
+class TestToolsOutputSchemaPresentRule:
+    """Test the recommendation that every tool declares an output schema."""
+
+    rule = ToolsOutputSchemaPresentRule()
+
+    @staticmethod
+    def _tool(name: str, output_schema: dict | None = None) -> Tool:
+        return Tool(name=name, input_schema={"type": "object"}, output_schema=output_schema)
+
+    def test_rule_properties(self) -> None:
+        assert self.rule.rule_id == "tools_output_schema_present"
+        assert self.rule.severity is RuleSeverity.LOW
+        assert self.rule.applies_to("2025-03-26") is False
+        assert self.rule.applies_to("2025-06-18") is True
+        assert "§Output Schema" in self.rule.basis
+
+    def test_every_tool_with_a_schema_passes(self) -> None:
+        tools = [self._tool("search", {"type": "object"}), self._tool("fetch", {"type": "object", "properties": {}})]
+        result = self.rule.check(AuditData(tools=tools))
+        assert result.passed is True
+        assert result.details == {"tools_without_output_schema": []}
+        assert result.suggested_fix is None
+
+    def test_tools_without_a_schema_are_listed_as_a_recommendation(self) -> None:
+        tools = [self._tool("search", {"type": "object"}), self._tool("fetch"), self._tool("delete_file")]
+        result = self.rule.check(AuditData(tools=tools))
+        assert result.passed is False
+        assert "without an outputSchema: 2 of 3" in result.message
+        assert "This is an optional quality recommendation." in result.message
+        assert result.details["tools_without_output_schema"] == ["fetch", "delete_file"]
+        assert [(issue["entity_index"], issue["path"]) for issue in result.details["issues"]] == [
+            (1, "/outputSchema"),
+            (2, "/outputSchema"),
+        ]
+        assert result.suggested_fix is not None
+        assert "structuredContent" in result.suggested_fix
+
+    def test_no_tools_is_not_applicable(self) -> None:
+        assert self.rule.skip_reason(AuditData(tools=[])) == SKIP_REASON_NOT_APPLICABLE
 
 
 class TestToolsOutputPropertiesDocumentedRule:
