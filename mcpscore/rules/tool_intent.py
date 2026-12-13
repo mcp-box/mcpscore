@@ -231,34 +231,10 @@ _RELEASE_VERBS = _MONEY_VERBS | frozenset(
         "withdraw",
     }
 )
-# A money noun followed by one of these names a thing, not a payment: "create_payment_link".
-_MONEY_NOUN_TAILS = frozenset(
-    {
-        "detail",
-        "details",
-        "form",
-        "history",
-        "info",
-        "intent",
-        "intents",
-        "limit",
-        "limits",
-        "link",
-        "links",
-        "method",
-        "methods",
-        "page",
-        "plan",
-        "policy",
-        "profile",
-        "report",
-        "schedule",
-        "settings",
-        "status",
-        "summary",
-        "template",
-        "totals",
-    }
+# A money noun names the payment only at the end of the name or before one of these: "submit_payment_order",
+# "send_money_to_user". Anything else makes it a noun phrase for another thing: "payment_link", "cash_account".
+_MONEY_NOUN_CONTINUATIONS = frozenset(
+    {"batch", "for", "from", "now", "on", "order", "orders", "to", "using", "via", "with"}
 )
 # Preparing, quoting or simulating a payment changes data at most; releasing it is a separate step.
 _PREPARE_WORDS = _NON_MUTATING_QUALIFIERS | frozenset({"calculate", "draft", "drafts", "prepare", "quote", "stage"})
@@ -285,10 +261,14 @@ def moves_money(tool: Tool) -> bool:
     verb, rest = lead
     if verb not in _RELEASE_VERBS:
         return False
+    # A money verb with its object decides first: "charge_card_with_payment_method" charges a card.
+    if verb in _MONEY_VERBS and (not rest or rest[0] in _MONEY_VERB_OBJECTS):
+        return True
     for position, token in enumerate(rest):
         if token in _MONEY_NOUNS:
-            return rest[position + 1 : position + 2] == [] or rest[position + 1] not in _MONEY_NOUN_TAILS
-    return verb in _MONEY_VERBS and (not rest or rest[0] in _MONEY_VERB_OBJECTS)
+            following = rest[position + 1 : position + 2]
+            return not following or following[0] in _MONEY_NOUN_CONTINUATIONS
+    return False
 
 
 def sends_outbound(tool: Tool) -> bool:

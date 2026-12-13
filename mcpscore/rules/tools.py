@@ -2346,29 +2346,38 @@ def _local_ref(root: dict[str, Any], ref: object) -> Any:
     return target
 
 
-def _property_schemas(schema: Any, root: dict[str, Any], depth: int = 0) -> dict[str, Any] | None:
-    """Return the properties *schema* declares, through composition and local refs; None when not readable."""
+def _property_schemas(schema: Any, root: dict[str, Any], depth: int = 0) -> dict[str, list[Any]] | None:
+    """Return each property *schema* declares with every schema given for it, through composition and local refs.
+
+    A property defined in several places ("options" in two allOf members) keeps all its definitions. None when
+    the schema uses a reference this check cannot follow or nests too deep.
+    """
     if depth > _MAX_KEY_SEARCH_DEPTH:
         return None
     if not isinstance(schema, dict):
         return {}
-    found: dict[str, Any] = {}
+    found: dict[str, list[Any]] = {}
+
+    def merge(more: dict[str, list[Any]]) -> None:
+        for name, schemas in more.items():
+            found.setdefault(name, []).extend(schemas)
+
     if "$ref" in schema:
         target = _local_ref(root, schema["$ref"])
         resolved = None if target is None else _property_schemas(target, root, depth + 1)
         if resolved is None:
             return None
-        found.update(resolved)
+        merge(resolved)
     properties = schema.get("properties")
     if isinstance(properties, dict):
-        found.update(properties)
+        merge({name: [value] for name, value in properties.items()})
     for keyword in _COMPOSITION_KEYWORDS:
         members = schema.get(keyword)
         for member in members if isinstance(members, list) else []:
             nested = _property_schemas(member, root, depth + 1)
             if nested is None:
                 return None
-            found.update(nested)
+            merge(nested)
     return found
 
 
@@ -2382,14 +2391,15 @@ def _takes_idempotency_key(tool: Tool) -> bool | None:
     if properties is None:
         return None
     unreadable = False
-    for name, schema in properties.items():
+    for name, schemas in properties.items():
         if _is_idempotency_key(name):
             return True
-        nested = _property_schemas(schema, root, 1)
-        if nested is None:
-            unreadable = True
-        elif any(_is_idempotency_key(key) for key in nested):
-            return True
+        for schema in schemas:
+            nested = _property_schemas(schema, root, 1)
+            if nested is None:
+                unreadable = True
+            elif any(_is_idempotency_key(key) for key in nested):
+                return True
     return None if unreadable else False
 
 

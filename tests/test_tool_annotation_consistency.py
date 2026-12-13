@@ -181,6 +181,10 @@ MONEY_MOVING = [
     "stripe_create_refund",
     "createCharge",
     "execute_wire",
+    "charge_card_with_payment_method",
+    "pay_invoice_with_payment_method",
+    "send_money_to_user",
+    "create_payout_batch",
 ]
 NOT_MONEY_MOVING = [
     # A money word as a noun phrase, or a non-money object.
@@ -192,6 +196,9 @@ NOT_MONEY_MOVING = [
     "capture_screenshot",
     "withdraw_application",
     "create_payment_link",
+    "create_payment_receipt",
+    "create_cash_account",
+    "create_payment_request",
     # Reading money data.
     "list_charges",
     "get_refund",
@@ -391,6 +398,35 @@ def test_keys_behind_composition_and_local_refs_are_found(input_schema: dict[str
 def test_schemas_that_cannot_be_followed_are_not_judged(input_schema: dict[str, Any]):
     data = AuditData(tools=[schema_tool("charge_card", input_schema)])
     assert ToolsAnnotationsIdempotencyKeyRule().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE
+
+
+OPTIONS_WITH_KEY = {"type": "object", "properties": {"idempotency_key": {"type": "string"}}}
+OPTIONS_WITHOUT_KEY = {"type": "object", "properties": {"note": {"type": "string"}}}
+
+
+@pytest.mark.parametrize(
+    "input_schema",
+    [
+        {
+            "type": "object",
+            "allOf": [{"properties": {"options": OPTIONS_WITH_KEY}}, {"properties": {"options": OPTIONS_WITHOUT_KEY}}],
+        },
+        {
+            "type": "object",
+            "allOf": [{"properties": {"options": OPTIONS_WITHOUT_KEY}}, {"properties": {"options": OPTIONS_WITH_KEY}}],
+        },
+        {
+            "type": "object",
+            "$ref": "#/$defs/base",
+            "properties": {"options": OPTIONS_WITHOUT_KEY},
+            "$defs": {"base": {"properties": {"options": OPTIONS_WITH_KEY}}},
+        },
+    ],
+)
+def test_a_key_in_any_definition_of_an_overlapping_property_counts(input_schema: dict[str, Any]):
+    assert (
+        ToolsAnnotationsIdempotencyKeyRule().check(AuditData(tools=[schema_tool("charge_card", input_schema)])).passed
+    )
 
 
 def test_a_readable_composed_schema_without_a_key_fails():
