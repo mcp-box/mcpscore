@@ -453,6 +453,8 @@ def test_a_plain_schema_without_a_key_fails():
     "properties",
     [
         {"idempotency_key": False},
+        {"idempotency_key": {"type": "null"}},
+        {"options": {"type": "object", "properties": {"request_id": {"type": ["null"]}}}},
         {"options": {"type": "object", "properties": {"request_id": False}}},
     ],
 )

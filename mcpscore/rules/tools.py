@@ -2354,6 +2354,8 @@ def _idempotency_key(name: str, schema: Any) -> bool | None:
     """Whether a property is an idempotency key a caller can supply; None when its schema cannot be read."""
     if "".join(char for char in name.lower() if char.isalnum()) not in _IDEMPOTENCY_KEYS or schema is False:
         return False
+    if isinstance(schema, dict) and schema.get("type") in ("null", ["null"]):
+        return False
     if isinstance(schema, dict) and any(keyword in schema for keyword in _UNREAD_KEYWORDS):
         return None
     return True
