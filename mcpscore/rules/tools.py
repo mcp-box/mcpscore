@@ -2425,10 +2425,11 @@ def _admits_objects(schema: Any) -> bool:
 def _admits_type(schema: Any, kind: str) -> bool:
     """Whether a property schema can take a value of JSON type *kind*, so that type's keywords apply.
 
-    True when the schema uses an unread keyword: under draft-07 a ``$ref`` overrides a sibling ``type``.
+    True when the schema uses a reference: under draft-07 a ``$ref`` overrides a sibling ``type``. Other keywords
+    only narrow the type, so a string ``enum`` stays a string.
     """
     declared = schema.get("type") if isinstance(schema, dict) else None
-    if declared is None or any(keyword in schema for keyword in _UNREAD_KEYWORDS):
+    if declared is None or any(keyword in schema for keyword in ("$dynamicRef", "$recursiveRef", "$ref")):
         return True
     return declared == kind or (isinstance(declared, list) and kind in declared)
 
