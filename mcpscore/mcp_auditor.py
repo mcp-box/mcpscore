@@ -1314,10 +1314,13 @@ class MCPAuditor:
             if error.get("http_status") in THROTTLED_STATUSES:
                 listings.append(name)
                 statuses.add(error["http_status"])
-        skills_error = self.audit_data.skills.list_error if self.audit_data.skills is not None else None
-        if skills_error is not None and skills_error.get("outcome") == "throttled":
-            listings.append("skills")
-            statuses.add(skills_error["http_status"])
+        skills = self.audit_data.skills
+        if skills is not None:
+            errors = (skills.list_error, skills.list_page_error, (skills.stateless_list or {}).get("error"))
+            throttled = [error["http_status"] for error in errors if error and error.get("outcome") == "throttled"]
+            if throttled:
+                listings.append("skills")
+                statuses.update(throttled)
         if not probes and not listings:
             return None
         return {"probes": probes, "listings": sorted(listings), "statuses": sorted(statuses)}

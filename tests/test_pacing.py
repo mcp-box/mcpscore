@@ -54,17 +54,6 @@ def _response(status: int, **headers: str) -> httpx2.Response:
     return httpx2.Response(status, headers=headers)
 
 
-@pytest.fixture
-def use_pacer():
-    """Install a pacer for the test's own task context, as the CLI does for an audit."""
-
-    def install(pacer: ThrottlePacer) -> ThrottlePacer:
-        pacing._current_pacer.set(pacer)
-        return pacer
-
-    return install
-
-
 class TestWaitHint:
     @pytest.mark.parametrize(
         ("headers", "expected"),
@@ -204,10 +193,68 @@ async def test_a_deadline_without_a_limit_stays_without_one(use_pacer) -> None:
     assert deadline.when() is None
 
 
-async def test_starting_pacing_sets_the_budget_for_this_task() -> None:
+async def test_starting_pacing_sets_the_budget_for_this_task(use_pacer) -> None:
     pacer = pacing.start_throttle_pacing(30)
     assert pacing._current_pacer.get() is pacer
     assert paced_wait_budget() == 30
+
+
+async def test_a_waiter_honors_a_pause_extended_while_it_slept() -> None:
+    clock = FakeClock()
+    pacer = _pacer(clock)
+    pacer.schedule(_response(429, **{"Retry-After": "2"}), attempt=1)
+    original_sleep = clock.sleep
+
+    async def sleep_while_another_answer_extends_the_pause(seconds: float) -> None:
+        await original_sleep(seconds)
+        if len(clock.sleeps) == 1:
+            pacer.schedule(_response(429, **{"Retry-After": "4"}), attempt=1)
+
+    pacer._sleep = sleep_while_another_answer_extends_the_pause
+
+    await pacer.wait_turn()
+
+    assert clock.now == 6.0
+    assert clock.sleeps == [2.0, 4.0]
+
+
+async def test_a_pause_moves_back_deadlines_in_other_tasks(use_pacer) -> None:
+    pacer = use_pacer(ThrottlePacer(DEFAULT_MAX_WAIT_S))
+
+    async def request_in_flight() -> None:
+        async with paced_timeout(0.2):
+            await asyncio.sleep(0.4)
+
+    async def throttled_answer_elsewhere() -> None:
+        await asyncio.sleep(0.05)
+        pacer.schedule(_response(429, **{"Retry-After": "1"}), attempt=1)
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(request_in_flight())
+        tasks.create_task(throttled_answer_elsewhere())
+
+
+async def test_a_deadline_set_during_a_pause_starts_after_it(use_pacer) -> None:
+    pacer = use_pacer(ThrottlePacer(DEFAULT_MAX_WAIT_S))
+    pacer.schedule(_response(429, **{"Retry-After": "30"}), attempt=1)
+
+    with pacing.paced_deadline(1) as deadline:
+        assert deadline.remaining() > 30
+        pacer.schedule(_response(429, **{"Retry-After": "60"}), attempt=1)
+        assert deadline.remaining() > 60
+    assert pacer._deadlines == []
+
+
+async def test_paced_wait_for_with_no_time_left_never_runs_the_call() -> None:
+    ran = []
+
+    async def call() -> None:
+        ran.append(1)
+
+    with pytest.raises(TimeoutError):
+        await pacing.paced_wait_for(call(), 0)
+    assert ran == []
+    assert await pacing.paced_wait_for(asyncio.sleep(0, "done"), 1) == "done"
 
 
 async def test_an_unpaced_wait_still_times_out() -> None:

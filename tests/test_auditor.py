@@ -1002,6 +1002,26 @@ class TestThrottledReport:
         assert auditor.throttled_report() == {"probes": 2, "listings": ["skills", "tools"], "statuses": [408, 429, 503]}
         assert auditor.get_audit_report()["throttled"] == auditor.throttled_report()
 
+    @pytest.mark.parametrize(
+        "evidence",
+        [
+            {"list_page_error": {"outcome": "throttled", "http_status": 429}},
+            {"stateless_list": {"error": {"outcome": "throttled", "http_status": 429}}},
+            {
+                "list_error": {"outcome": "throttled", "http_status": 429},
+                "stateless_list": {"error": {"outcome": "throttled", "http_status": 429}},
+            },
+        ],
+        ids=["later-page", "stateless-first-page", "both-recorded"],
+    )
+    def test_a_throttled_skills_listing_is_counted_once_wherever_it_was_recorded(self, evidence) -> None:
+        from mcpscore.skills import SkillsEvidence
+
+        auditor = MCPAuditor()
+        auditor.audit_data.skills = SkillsEvidence(**evidence)
+
+        assert auditor.throttled_report() == {"probes": 0, "listings": ["skills"], "statuses": [429]}
+
     def test_an_unthrottled_audit_reports_none(self) -> None:
         from mcpscore.probes import ProbeOutcome, ProbeResult
 

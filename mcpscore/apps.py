@@ -5,7 +5,6 @@ specification 2026-01-26, §Resource Discovery). Servers MAY omit UI resources f
 collector reads each pointer target with ``resources/read``, the way a host fetches it.
 """
 
-import asyncio
 import base64
 import binascii
 from dataclasses import dataclass, field
@@ -16,6 +15,7 @@ from typing import Any, Protocol
 from mcp_types import Resource, Tool
 
 from .html_text import bound_charrefs
+from .pacing import paced_timeout
 from .probes import UI_EXTENSION_ID, UI_EXTENSION_SETTINGS as _PROBE_UI_SETTINGS
 from .skills import UNOBSERVED_OUTCOMES, normalize_uri, rpc_error
 
@@ -243,7 +243,7 @@ def is_valid_base64(blob: str) -> bool:
 
 async def _read(session: AppsSession, uri: str) -> UiRead:
     try:
-        async with asyncio.timeout(READ_TIMEOUT_S):
+        async with paced_timeout(READ_TIMEOUT_S):
             contents = await session.read_resource_contents(uri)
     except Exception as exc:  # noqa: BLE001 — a failed read is evidence, not an audit abort
         return UiRead(uri, error=rpc_error(exc))
@@ -255,7 +255,7 @@ async def collect_apps(session: AppsSession, tools: list[Tool] | None) -> AppsEv
     targets = pointer_targets(tools)
     evidence = AppsEvidence(unread=max(0, len(targets) - MAX_UI_READS))
     try:
-        async with asyncio.timeout(COLLECTION_TIMEOUT_S):
+        async with paced_timeout(COLLECTION_TIMEOUT_S):
             for uri in targets[:MAX_UI_READS]:
                 evidence.reads[uri] = await _read(session, uri)
     except TimeoutError:

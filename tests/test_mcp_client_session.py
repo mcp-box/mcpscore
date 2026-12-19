@@ -3,6 +3,7 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx2
 from mcp import InitializeResult, ListPromptsResult, ListResourcesResult, ListToolsResult
 from mcp.shared.exceptions import MCPError
 from mcp_types import (
@@ -484,6 +485,40 @@ class TestMCPClientSessionOperations:
         assert result is None
         assert mock_connected_client.incomplete_listings == {"tools"}
         assert mock_connected_client.session.list_tools.await_count == 0
+
+    async def test_a_silent_page_is_bounded_by_the_request_timeout(self, mock_connected_client, monkeypatch, caplog):
+        """The SDK deadline is widened by the pacing budget, so each page keeps its own unpaced bound."""
+        monkeypatch.setattr("mcpscore.mcp_client.REQUEST_TIMEOUT_S", 0.05)
+
+        async def silent(**_kwargs):
+            await asyncio.sleep(5)
+
+        mock_connected_client.session.list_tools.side_effect = silent
+
+        result = await asyncio.wait_for(mock_connected_client.list_tools(), timeout=2)
+
+        assert result is None
+        assert mock_connected_client.listing_errors["tools"]["outcome"] == "timeout"
+        assert "did not answer within" in caplog.text
+
+    async def test_a_rate_limit_pause_does_not_spend_the_listing_budget(
+        self, mock_connected_client, monkeypatch, use_pacer
+    ):
+        from mcpscore import pacing
+
+        monkeypatch.setattr("mcpscore.mcp_client.LISTING_TIMEOUT_S", 0.2)
+        monkeypatch.setattr("mcpscore.mcp_client.REQUEST_TIMEOUT_S", 0.2)
+        pacer = use_pacer(pacing.ThrottlePacer())
+
+        async def page_answered_after_a_pause(**_kwargs):
+            pacer.schedule(httpx2.Response(429, headers={"Retry-After": "1"}), attempt=1)
+            await pacer.wait_turn()
+            return ListToolsResult(tools=[])
+
+        mock_connected_client.session.list_tools.side_effect = page_answered_after_a_pause
+
+        assert await mock_connected_client.list_tools() == []
+        assert "tools" not in mock_connected_client.listing_errors
 
     async def test_sdk_request_timeout_is_reported_as_a_timeout(self, mock_connected_client, caplog):
         """The SDK's own deadline is the common stall, and must not read as a crash.

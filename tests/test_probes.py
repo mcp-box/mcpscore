@@ -9,6 +9,7 @@ import pytest
 
 from mcpscore import probes, tls
 from mcpscore.enums import MCPTransportType
+from mcpscore.pacing import PacedDeadline
 from mcpscore.probes import (
     ERROR_HEADER_MISMATCH,
     ERROR_INVALID_PARAMS,
@@ -929,7 +930,7 @@ async def test_cache_scope_surface_respects_expired_total_deadline():
             target_version="2026-07-28",
             method="tools/list",
             item_key="tools",
-            deadline=0,
+            deadline=PacedDeadline(0),
             request_id_base=1,
         )
 

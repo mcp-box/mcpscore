@@ -5,6 +5,8 @@ from typing import Any
 
 import pytest
 
+from mcpscore import pacing
+
 
 @dataclass
 class FakeToolsCaps:
@@ -131,3 +133,16 @@ def _no_network_probes(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mcp_auditor, "run_all_probes", stubbed_run_all_probes)
     monkeypatch.setattr(mcp_auditor, "run_stdio_probes", stubbed_run_stdio_probes)
+
+
+@pytest.fixture
+async def use_pacer():
+    """Install throttle pacers for one async test, as the CLI does for an audit, and remove them afterwards."""
+    token = pacing._current_pacer.set(None)
+
+    def install(pacer: pacing.ThrottlePacer) -> pacing.ThrottlePacer:
+        pacing._current_pacer.set(pacer)
+        return pacer
+
+    yield install
+    pacing._current_pacer.reset(token)

@@ -8,22 +8,24 @@ the caller unchanged, and the probes and listings report it as throttled.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from email.utils import parsedate_to_datetime
 import logging
 import re
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from .throttling import THROTTLED_STATUSES
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 
     import httpx2
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 DEFAULT_MAX_WAIT_S = 150.0
 """Enough for a server allowing 30 requests a minute to answer a whole audit."""
@@ -86,16 +88,23 @@ class ThrottlePacer:
         self._sleep = sleep
         self._paused_until = 0.0
         self._exhausted = max_wait_s <= 0
+        self._deadlines: list[Callable[[float], None]] = []
 
     async def wait_turn(self) -> None:
-        """Wait out the shared pause, if one is running, moving this request's deadlines back by the wait."""
-        remaining = self._paused_until - self._clock()
-        if remaining > 0:
-            for deadline in _deadlines.get():
-                when = deadline.when()
-                if when is not None:
-                    deadline.reschedule(when + remaining)
+        """Wait until the shared pause is over, however often it is extended meanwhile."""
+        while (remaining := self._paused_until - self._clock()) > 0:
             await self._sleep(remaining)
+
+    @contextmanager
+    def deadline(self, extend: Callable[[float], None]) -> Generator[None]:
+        """Move a deadline back by every pause from now until the block ends, the one already running included."""
+        if (running := self._paused_until - self._clock()) > 0:
+            extend(running)
+        self._deadlines.append(extend)
+        try:
+            yield
+        finally:
+            self._deadlines.remove(extend)
 
     def schedule(self, response: httpx2.Response, attempt: int) -> bool:
         """Pause for a throttled *response* and say whether to retry, or False to hand it back to the caller."""
@@ -125,24 +134,68 @@ class ThrottlePacer:
                 )
             self.waited_s += extension
             self._paused_until = until
+            for extend in list(self._deadlines):
+                extend(extension)
         return True
 
-
-_deadlines: ContextVar[tuple[asyncio.Timeout, ...]] = ContextVar("_deadlines", default=())
-"""The ``paced_timeout`` deadlines around the code running in this context, outermost first."""
 
 _current_pacer: ContextVar[ThrottlePacer | None] = ContextVar("_current_pacer", default=None)
 
 
 @asynccontextmanager
 async def paced_timeout(seconds: float | None) -> AsyncGenerator[asyncio.Timeout]:
-    """Bound the block like ``asyncio.timeout``, not counting the time it waits out a server's rate limit."""
-    async with asyncio.timeout(seconds) as deadline:
-        token = _deadlines.set((*_deadlines.get(), deadline))
-        try:
-            yield deadline
-        finally:
-            _deadlines.reset(token)
+    """Bound the block like ``asyncio.timeout``, not counting the time the audit waits out a server's rate limit."""
+    async with asyncio.timeout(seconds) as timeout:
+        pacer = _current_pacer.get()
+        if pacer is None:
+            yield timeout
+            return
+
+        def extend(seconds: float) -> None:
+            when = timeout.when()
+            if when is not None and not timeout.expired():
+                timeout.reschedule(when + seconds)
+
+        with pacer.deadline(extend):
+            yield timeout
+
+
+async def paced_wait_for(call: Awaitable[_T], seconds: float) -> _T:
+    """Await *call* within *seconds*, not counting rate-limit pauses; with no time left, close it unawaited."""
+    if seconds <= 0:
+        if asyncio.iscoroutine(call):
+            call.close()
+        raise TimeoutError
+    async with paced_timeout(seconds):
+        return await call
+
+
+class PacedDeadline:
+    """A point in time that moves back by every pause of the audit, for loops that budget several calls."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__()
+        self._at = time.monotonic() + seconds
+
+    def remaining(self) -> float:
+        """Return the seconds left, never below 0."""
+        return max(self._at - time.monotonic(), 0.0)
+
+    def extend(self, seconds: float) -> None:
+        """Move the deadline back by *seconds*."""
+        self._at += seconds
+
+
+@contextmanager
+def paced_deadline(seconds: float) -> Generator[PacedDeadline]:
+    """Yield a deadline *seconds* away that the audit's rate-limit pauses move back until the block ends."""
+    deadline = PacedDeadline(seconds)
+    pacer = _current_pacer.get()
+    if pacer is None:
+        yield deadline
+        return
+    with pacer.deadline(deadline.extend):
+        yield deadline
 
 
 def paced_wait_budget() -> float:

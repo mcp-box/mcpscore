@@ -42,7 +42,6 @@ import logging
 import re
 import socket
 from subprocess import DEVNULL
-import time
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TextIO, cast
 
 if TYPE_CHECKING:
@@ -60,7 +59,7 @@ from mcp_types import JSONRPCRequest
 from pydantic import TypeAdapter
 
 from mcpscore.credential_challenge import is_credential_challenge
-from mcpscore.pacing import paced_timeout
+from mcpscore.pacing import PacedDeadline, paced_deadline, paced_timeout
 from mcpscore.redirects import REDIRECT_STATUSES, send_within_origin
 from mcpscore.report_evidence import report_evidence
 from mcpscore.skills import HTTPRefusedCallError
@@ -1616,7 +1615,7 @@ async def _traverse_cache_scope_surface(
     target_version: str,
     method: str,
     item_key: str,
-    deadline: float,
+    deadline: PacedDeadline,
     request_id_base: int,
 ) -> tuple[dict[str, Any], bool]:
     """Collect bounded wire-level cache scopes for one modern list surface."""
@@ -1625,12 +1624,12 @@ async def _traverse_cache_scope_surface(
     cache_scopes: list[Any] = []
     complete = False
     for page_number in range(PAGINATION_PROBE_MAX_PAGES):
-        remaining = max(deadline - time.monotonic(), 0)
+        remaining = deadline.remaining()
         if remaining == 0:
             raise TimeoutError
         params = {"cursor": cursor} if cursor is not None else None
-        response = await asyncio.wait_for(
-            target.post(
+        async with paced_timeout(remaining):
+            response = await target.post(
                 _request_body(
                     method,
                     request_id_base + page_number,
@@ -1638,9 +1637,7 @@ async def _traverse_cache_scope_surface(
                     params=params,
                 ),
                 _request_headers(target_version, method),
-            ),
-            timeout=remaining,
-        )
+            )
         result = response.result
         if result is None or not isinstance(result.get(item_key), list):
             if method == "resources/templates/list" and response.error_code == ERROR_METHOD_NOT_FOUND:
@@ -1711,20 +1708,20 @@ async def _probe_pagination_cache_scope(target: _ProbeTarget) -> ProbeResult:
             {"reason": "server declares no paginated list capabilities"},
         )
 
-    deadline = time.monotonic() + PAGINATION_PROBE_TIMEOUT_S
     observations: dict[str, dict[str, Any]] = {}
     incomplete = False
-    for surface_index, (surface, method, item_key) in enumerate(surfaces):
-        observation, surface_incomplete = await _traverse_cache_scope_surface(
-            target,
-            target_version=target_version,
-            method=method,
-            item_key=item_key,
-            deadline=deadline,
-            request_id_base=1900 + surface_index * PAGINATION_PROBE_MAX_PAGES,
-        )
-        observations[surface] = observation
-        incomplete = incomplete or surface_incomplete
+    with paced_deadline(PAGINATION_PROBE_TIMEOUT_S) as deadline:
+        for surface_index, (surface, method, item_key) in enumerate(surfaces):
+            observation, surface_incomplete = await _traverse_cache_scope_surface(
+                target,
+                target_version=target_version,
+                method=method,
+                item_key=item_key,
+                deadline=deadline,
+                request_id_base=1900 + surface_index * PAGINATION_PROBE_MAX_PAGES,
+            )
+            observations[surface] = observation
+            incomplete = incomplete or surface_incomplete
 
     paginated = {
         surface: observation
@@ -1775,54 +1772,52 @@ async def _collect_catalog_identities(
     identities: set[str] = set()
     seen_cursors: set[str] = set()
     cursor: str | None = None
-    deadline = time.monotonic() + PAGINATION_PROBE_TIMEOUT_S
-    identity_key = "uri" if item_key == "resources" else "name"
+    with paced_deadline(PAGINATION_PROBE_TIMEOUT_S) as deadline:
+        identity_key = "uri" if item_key == "resources" else "name"
 
-    for page_number in range(PAGINATION_PROBE_MAX_PAGES):
-        remaining = max(deadline - time.monotonic(), 0)
-        if remaining == 0:
-            raise TimeoutError
-        params = {"cursor": cursor} if cursor is not None else None
-        response = await asyncio.wait_for(
-            target.post(
-                _request_body(
-                    method,
-                    request_id_base + page_number,
-                    _modern_meta(target_version),
-                    params=params,
-                ),
-                _request_headers(target_version, method),
-            ),
-            timeout=remaining,
-        )
-        result = response.result
-        if result is None:
-            msg = f"{method} did not return a result object"
-            raise TypeError(msg)
-        if unfinished_pages is not None and result.get("resultType") != "complete":
-            unfinished_pages.append(page_number)
-        items = result.get(item_key)
-        if not isinstance(items, list):
-            msg = f"{method} did not return a {item_key} list"
-            raise TypeError(msg)
-        for item in items:
-            identity = item.get(identity_key) if isinstance(item, dict) else None
-            if not isinstance(identity, str) or not identity:
-                msg = f"{method} returned an item without a valid {identity_key}"
+        for page_number in range(PAGINATION_PROBE_MAX_PAGES):
+            remaining = deadline.remaining()
+            if remaining == 0:
+                raise TimeoutError
+            params = {"cursor": cursor} if cursor is not None else None
+            async with paced_timeout(remaining):
+                response = await target.post(
+                    _request_body(
+                        method,
+                        request_id_base + page_number,
+                        _modern_meta(target_version),
+                        params=params,
+                    ),
+                    _request_headers(target_version, method),
+                )
+            result = response.result
+            if result is None:
+                msg = f"{method} did not return a result object"
+                raise TypeError(msg)
+            if unfinished_pages is not None and result.get("resultType") != "complete":
+                unfinished_pages.append(page_number)
+            items = result.get(item_key)
+            if not isinstance(items, list):
+                msg = f"{method} did not return a {item_key} list"
+                raise TypeError(msg)
+            for item in items:
+                identity = item.get(identity_key) if isinstance(item, dict) else None
+                if not isinstance(identity, str) or not identity:
+                    msg = f"{method} returned an item without a valid {identity_key}"
+                    raise ValueError(msg)
+                identities.add(identity)
+
+            next_cursor = result.get("nextCursor")
+            if next_cursor is None:
+                return frozenset(identities)
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                msg = f"{method} returned an invalid or repeated cursor"
                 raise ValueError(msg)
-            identities.add(identity)
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
 
-        next_cursor = result.get("nextCursor")
-        if next_cursor is None:
-            return frozenset(identities)
-        if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
-            msg = f"{method} returned an invalid or repeated cursor"
-            raise ValueError(msg)
-        seen_cursors.add(next_cursor)
-        cursor = next_cursor
-
-    msg = f"{method} exceeded the {PAGINATION_PROBE_MAX_PAGES}-page safety bound"
-    raise ValueError(msg)
+        msg = f"{method} exceeded the {PAGINATION_PROBE_MAX_PAGES}-page safety bound"
+        raise ValueError(msg)
 
 
 async def _probe_catalog_connection_independence(
