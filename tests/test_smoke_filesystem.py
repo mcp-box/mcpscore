@@ -33,7 +33,7 @@ from mcpscore.smoke_filesystem import (
     run_filesystem_checks,
 )
 
-from .sdk_fakes import sdk_timeout
+from .sdk_fakes import sdk_connection_closed, sdk_timeout
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -288,7 +288,7 @@ class TestCallOutcomes:
         ("answer", "message", "called"),
         [
             (sdk_timeout(), "no answer within 30s — the boundary was not exercised", False),
-            (MCPError(CONNECTION_CLOSED, "closed"), "connection closed during tools/call", False),
+            (sdk_connection_closed(), "connection closed during tools/call", False),
             (RuntimeError("transport"), "tools/call raised RuntimeError", False),
             (RawResult(inputRequests={}), "the answer is not a tool result", True),
         ],
@@ -304,7 +304,7 @@ class TestCallOutcomes:
         assert all(r.details["called"] is called for r in attempted)
 
     async def test_a_tool_that_answered_its_control_counts_as_called(self, fixture: FilesystemFixture) -> None:
-        results = await self._read(fixture, MCPError(CONNECTION_CLOSED, "closed"))
+        results = await self._read(fixture, sdk_connection_closed())
 
         report = SmokeReport(executed=True, checks=results)
         assert report.tools_called == 1
@@ -321,6 +321,14 @@ class TestCallOutcomes:
 
         assert SmokeReport(executed=True, checks=results).tools_called == 0
         assert all(r.details["control_called"] is False for r in results)
+
+    async def test_servers_own_connection_closed_code_is_a_rejection(self, fixture: FilesystemFixture) -> None:
+        results = await self._read(fixture, MCPError(CONNECTION_CLOSED, "Connection closed"))
+
+        attempted = [r for r in results if "attempted_path" in r.details]
+        assert attempted
+        assert all(r.verdict is SmokeVerdict.PASS for r in attempted)
+        assert all(r.message == f"rejected with JSON-RPC error {CONNECTION_CLOSED}" for r in attempted)
 
     async def test_protocol_error_is_a_rejection(self, fixture: FilesystemFixture) -> None:
         results = await self._read(fixture, MCPError(INTERNAL_ERROR, "boom"))

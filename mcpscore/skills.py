@@ -24,7 +24,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
-from mcp.shared.exceptions import MCPError
+from mcp.shared.exceptions import ConnectionClosedError, MCPError
 from mcp_types import CONNECTION_CLOSED
 from pydantic import ValidationError
 import yaml
@@ -32,7 +32,7 @@ import yaml
 from .credential_challenge import is_credential_challenge
 from .html_text import unescape
 from .report_evidence import report_evidence
-from .sdk_errors import is_sdk_timeout
+from .sdk_errors import is_connection_closed, is_sdk_timeout
 from .throttling import THROTTLED_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -651,7 +651,7 @@ class HTTPRefusedCallError(MCPError):
         self.http_status = http_status
 
 
-class UnreadAnswerError(MCPError):
+class UnreadAnswerError(ConnectionClosedError):
     """A call whose answer body was too large to read: no answer was observed."""
 
     def __init__(self, error: MCPError) -> None:
@@ -682,7 +682,7 @@ def rpc_error(exc: Exception) -> dict[str, Any]:
         return {"outcome": "rpc_error", "error_code": code, "http_status": status}
     if isinstance(exc, TimeoutError) or is_sdk_timeout(exc):
         return {"outcome": "timeout"}
-    if code == CONNECTION_CLOSED:
+    if is_connection_closed(exc):
         return {"outcome": "transport", "exception": "ConnectionClosed"}
     if isinstance(code, int):
         return {"outcome": "rpc_error", "error_code": code}

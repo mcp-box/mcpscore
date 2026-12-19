@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A server's own JSON-RPC error with code -32000 or -32001 now counts as its
+  answer, not as a dropped connection or a timeout. Those codes are in the
+  server-defined range, and only the SDK's own error types mean that no
+  answer arrived. `--smoke` no longer fails such a rejection as a crash or a
+  hang, and an Agent Skills listing refused with -32000 is reported as the
+  server's error.
+
 - `--oauth` no longer prints an SDK deprecation warning when the server
   names no scope. The sign-in still requests every scope the authorization
   server lists, as before.

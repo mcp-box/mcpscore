@@ -7,7 +7,6 @@ from mcp import InitializeResult, ListPromptsResult, ListResourcesResult, ListTo
 from mcp.shared.exceptions import MCPError
 from mcp_types import (
     INTERNAL_ERROR,
-    REQUEST_TIMEOUT,
     ListResourceTemplatesResult,
     Prompt,
     Resource,
@@ -27,6 +26,8 @@ from mcpscore.probes import (
     PROBE_TOOLS_INVALID_CURSOR,
     ProbeOutcome,
 )
+
+from .sdk_fakes import sdk_timeout
 
 INVALID_CURSOR_PROBES = {
     "tools": PROBE_TOOLS_INVALID_CURSOR,
@@ -487,14 +488,10 @@ class TestMCPClientSessionOperations:
     async def test_sdk_request_timeout_is_reported_as_a_timeout(self, mock_connected_client, caplog):
         """The SDK's own deadline is the common stall, and must not read as a crash.
 
-        A silent server trips `ClientSession(read_timeout_seconds=...)` first,
-        which raises MCPError(-32001). That used to fall into the generic
-        handler and log a full traceback saying "Failed to list", making the
-        ordinary case the noisiest line in the log.
+        A silent server trips `ClientSession(read_timeout_seconds=...)` first, which raises
+        `RequestTimeoutError`. It is logged as a stall, without a traceback.
         """
-        mock_connected_client.session.list_tools.side_effect = MCPError(
-            code=REQUEST_TIMEOUT, message="Request 'tools/list' timed out"
-        )
+        mock_connected_client.session.list_tools.side_effect = sdk_timeout("tools/list")
 
         result = await mock_connected_client.list_tools()
 
