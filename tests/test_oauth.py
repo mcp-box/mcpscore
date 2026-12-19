@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from mcpscore.oauth import FLOW_TIMEOUT_S, OAuthFlowError, _LoopbackCallbackServer, obtain_token_interactively
 
@@ -25,9 +29,10 @@ ACCESS_TOKEN = "test-access-token-123"
 class FakeAuthServer:
     """MockTransport handler covering the gated server and its AS."""
 
-    def __init__(self, *, dynamic_registration: bool = True) -> None:
+    def __init__(self, *, dynamic_registration: bool = True, scopes_supported: list[str] | None = None) -> None:
         super().__init__()
         self.dynamic_registration = dynamic_registration
+        self.scopes_supported = scopes_supported
         self.register_calls = 0
         self.token_calls: list[dict[str, str]] = []
 
@@ -54,6 +59,8 @@ class FakeAuthServer:
             }
             if self.dynamic_registration:
                 metadata["registration_endpoint"] = f"{AS_ISSUER}/register"
+            if self.scopes_supported is not None:
+                metadata["scopes_supported"] = self.scopes_supported
             return httpx2.Response(200, json=metadata)
         if url.startswith(f"{AS_ISSUER}/register"):
             self.register_calls += 1
@@ -72,7 +79,7 @@ class FakeAuthServer:
         return httpx2.Response(404)
 
 
-def _fake_user(loop_actions: list[asyncio.Task]) -> object:
+def _fake_user(loop_actions: list[asyncio.Task]) -> Callable[[str], None]:
     """Return an open_browser stand-in that "authorizes" via the loopback redirect."""
 
     def open_browser(authorization_url: str) -> None:
@@ -103,6 +110,28 @@ async def test_full_flow_with_dynamic_registration():
     # PKCE was used in the exchange, with the public-client method.
     assert fake.token_calls[0]["grant_type"] == "authorization_code"
     assert "code_verifier" in fake.token_calls[0]
+    await asyncio.gather(*actions)
+
+
+async def test_scopes_fall_back_to_authorization_server_list_without_warning():
+    """A server naming no scope gets every scope its authorization server lists, and no SDK warning."""
+    fake = FakeAuthServer(scopes_supported=["read", "write"])
+    actions: list[asyncio.Task] = []
+    requested: list[str] = []
+    open_browser = _fake_user(actions)
+
+    def recording_browser(authorization_url: str) -> None:
+        requested.append(parse_qs(urlsplit(authorization_url).query).get("scope", [""])[0])
+        open_browser(authorization_url)
+
+    token = await obtain_token_interactively(
+        SERVER_URL,
+        open_browser=recording_browser,
+        transport=httpx2.MockTransport(fake.handler),
+    )
+
+    assert token == ACCESS_TOKEN
+    assert requested == ["read write"]
     await asyncio.gather(*actions)
 
 

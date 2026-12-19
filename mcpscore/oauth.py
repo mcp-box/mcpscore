@@ -147,6 +147,11 @@ class _LoopbackCallbackServer:
             await self._server.wait_closed()
 
 
+async def _request_offered_scopes(scopes: list[str]) -> list[str]:
+    """Request the scopes the SDK selected, including the authorization server's list when the server names none."""
+    return scopes
+
+
 async def obtain_token_interactively(
     server_url: str,
     *,
@@ -228,6 +233,7 @@ async def obtain_token_interactively(
             storage=storage,
             redirect_handler=redirect_handler,
             callback_handler=callback_handler,
+            select_scopes=_request_offered_scopes,
             # No `timeout=` here: SDK 2.0.0rc1 removed it from
             # OAuthClientProvider. The bound is ours anyway — `callback_handler`
             # above waits on `wait_for_callback(flow_timeout_s)` and raises
