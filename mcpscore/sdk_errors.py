@@ -4,18 +4,35 @@ from __future__ import annotations
 
 import re
 
-from mcp.shared.exceptions import ConnectionClosedError, MCPError, RequestTimeoutError
-from mcp_types import CONNECTION_CLOSED, INVALID_REQUEST
+from mcp.shared.exceptions import ConnectionClosedError, MCPError, RequestTimeoutError, SessionNotFoundError
+from mcp_types import CONNECTION_CLOSED, INVALID_REQUEST, PARSE_ERROR
 
-_SDK_UNANSWERED = {
-    CONNECTION_CLOSED: re.compile(r"SSE stream failed: .*|HTTP request failed: \w+", re.DOTALL),
-    INVALID_REQUEST: re.compile(
-        r"server answered a request with 202 Accepted|Redirect to \S+ not followed.*", re.DOTALL
+CONNECTION_CLOSED_REASON = "connection closed"
+SESSION_LOST_REASON = "session lost"
+NO_ANSWER_REASON = "no JSON-RPC answer"
+
+_SDK_UNANSWERED: dict[int, tuple[re.Pattern[str], str]] = {
+    CONNECTION_CLOSED: (re.compile(r"SSE stream failed: .*", re.DOTALL), CONNECTION_CLOSED_REASON),
+    INVALID_REQUEST: (
+        re.compile(
+            r"server answered a request with 202 Accepted|Redirect to \S+ not followed.*|Unexpected content type: .*",
+            re.DOTALL,
+        ),
+        NO_ANSWER_REASON,
+    ),
+    PARSE_ERROR: (
+        re.compile(
+            r"Failed to parse JSON response: .*|Failed to parse SSE message: .*"
+            r"|Server response contains undecodable text",
+            re.DOTALL,
+        ),
+        NO_ANSWER_REASON,
     ),
 }
-"""The errors the SDK raises as a plain ``MCPError`` when a request ends without the server's answer, by code.
+"""The errors the SDK raises as a plain ``MCPError`` when a request ends without a JSON-RPC answer, by code.
 
-The SDK raises ``ConnectionClosedError`` for the other ways a connection ends; these keep the base class.
+The SDK builds these from what it observed (a failed stream, an HTTP 202, a body that is not JSON-RPC); a server's
+error with the same code and another message is the server's answer.
 """
 
 
@@ -29,15 +46,24 @@ def is_sdk_timeout(exc: BaseException) -> bool:
     return isinstance(exc, RequestTimeoutError)
 
 
-def is_connection_closed(exc: BaseException) -> bool:
-    """Whether *exc* is the SDK ending a request without the server's answer, not a server's own error.
+def unanswered_reason(exc: BaseException) -> str | None:
+    """Say why the SDK ended a request without the server's JSON-RPC answer, or None if *exc* is not that.
 
-    Servers use -32000 (in the implementation-defined server-error range) and -32600 for their own errors, so the
-    untyped SDK errors are told apart by their exact messages.
+    A timeout is not included; ``is_sdk_timeout`` covers it. Servers use -32000, -32600 and -32700 for their own
+    errors, so the untyped SDK errors are told apart by their exact messages.
     """
     if isinstance(exc, ConnectionClosedError):
-        return True
+        return CONNECTION_CLOSED_REASON
+    if isinstance(exc, SessionNotFoundError):
+        return SESSION_LOST_REASON
     if not isinstance(exc, MCPError) or exc.data is not None or getattr(exc, "http_status", None) is not None:
-        return False
-    pattern = _SDK_UNANSWERED.get(exc.code)
-    return pattern is not None and pattern.fullmatch(exc.message) is not None
+        return None
+    entry = _SDK_UNANSWERED.get(exc.code)
+    if entry is None or entry[0].fullmatch(exc.message) is None:
+        return None
+    return entry[1]
+
+
+def is_unanswered(exc: BaseException) -> bool:
+    """Whether the SDK ended the request without the server's JSON-RPC answer (other than by timing out)."""
+    return unanswered_reason(exc) is not None

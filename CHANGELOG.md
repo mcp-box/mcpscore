@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server-defined range, and only the SDK's own error types mean that no
   answer arrived. `--smoke` no longer fails such a rejection as a crash or a
   hang, and an Agent Skills listing refused with -32000 is reported as the
-  server's error.
+  server's error. The reverse holds too: a call answered with HTTP 202, an
+  unfollowed redirect, or a body that is not JSON-RPC is no longer counted as
+  the server rejecting it.
 
 - `--oauth` no longer prints an SDK deprecation warning when the server
   names no scope. The sign-in still requests every scope the authorization

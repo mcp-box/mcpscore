@@ -32,7 +32,7 @@ import yaml
 from .credential_challenge import is_credential_challenge
 from .html_text import unescape
 from .report_evidence import report_evidence
-from .sdk_errors import is_connection_closed, is_sdk_timeout
+from .sdk_errors import CONNECTION_CLOSED_REASON, SESSION_LOST_REASON, is_sdk_timeout, unanswered_reason
 from .throttling import THROTTLED_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -658,6 +658,9 @@ class UnreadAnswerError(ConnectionClosedError):
         super().__init__(CONNECTION_CLOSED, "answer body over the read limit; not read", error.data)
 
 
+_UNANSWERED_EXCEPTION = {CONNECTION_CLOSED_REASON: "ConnectionClosed", SESSION_LOST_REASON: "SessionNotFound"}
+
+
 def rpc_error(exc: Exception) -> dict[str, Any]:
     """Classify a failed call: a JSON-RPC error, a reply that did not validate, a timeout, or no answer at all.
 
@@ -682,8 +685,8 @@ def rpc_error(exc: Exception) -> dict[str, Any]:
         return {"outcome": "rpc_error", "error_code": code, "http_status": status}
     if isinstance(exc, TimeoutError) or is_sdk_timeout(exc):
         return {"outcome": "timeout"}
-    if is_connection_closed(exc):
-        return {"outcome": "transport", "exception": "ConnectionClosed"}
+    if (reason := unanswered_reason(exc)) is not None:
+        return {"outcome": "transport", "exception": _UNANSWERED_EXCEPTION.get(reason, "NoAnswer")}
     if isinstance(code, int):
         return {"outcome": "rpc_error", "error_code": code}
     if isinstance(exc, ValidationError):

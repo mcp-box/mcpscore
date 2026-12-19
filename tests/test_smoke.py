@@ -502,10 +502,20 @@ class TestUnknownToolCheck:
         assert str(ERROR_INTERNAL) in report.checks[0].message
         assert "crash" in report.checks[0].message
 
-    async def test_sdks_202_accepted_is_not_a_rejection(self) -> None:
-        session = FakeSession(default=MCPError(code=-32600, message="server answered a request with 202 Accepted"))
+    @pytest.mark.parametrize(
+        ("code", "message"),
+        [
+            (-32600, "server answered a request with 202 Accepted"),
+            (-32600, "Unexpected content type: text/html"),
+            (-32700, "Failed to parse JSON response: not JSON"),
+        ],
+        ids=["202-accepted", "content-type", "unparsable-json"],
+    )
+    async def test_an_sdk_built_error_is_not_a_rejection(self, code: int, message: str) -> None:
+        session = FakeSession(default=MCPError(code=code, message=message))
         report = await run_smoke_checks(session, [], call_all=False, catalog_complete=True)  # type: ignore[arg-type]
         assert report.checks[0].verdict is SmokeVerdict.FAIL
+        assert report.checks[0].message.startswith("no JSON-RPC answer on a nonexistent tool call — not a rejection")
 
     async def test_connection_closed_fails_as_crash(self) -> None:
         """Treat the SDK's ConnectionClosedError as a crash.

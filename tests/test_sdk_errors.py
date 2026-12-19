@@ -1,10 +1,17 @@
-"""The SDK's own failures and a server's own JSON-RPC errors can share a code; only the SDK's types mean no answer."""
+"""The SDK's own failures and a server's own JSON-RPC errors can share a code; only the SDK's shape means no answer."""
 
-from mcp.shared.exceptions import ConnectionClosedError, MCPError, RequestTimeoutError
-from mcp_types import CONNECTION_CLOSED, INVALID_REQUEST, REQUEST_TIMEOUT
+from mcp.shared.exceptions import ConnectionClosedError, MCPError, RequestTimeoutError, SessionNotFoundError
+from mcp_types import CONNECTION_CLOSED, INVALID_REQUEST, PARSE_ERROR, REQUEST_TIMEOUT
 import pytest
 
-from mcpscore.sdk_errors import is_connection_closed, is_sdk_timeout
+from mcpscore.sdk_errors import (
+    CONNECTION_CLOSED_REASON,
+    NO_ANSWER_REASON,
+    SESSION_LOST_REASON,
+    is_sdk_timeout,
+    is_unanswered,
+    unanswered_reason,
+)
 from mcpscore.skills import HTTPRefusedCallError, UnreadAnswerError
 
 
@@ -28,28 +35,40 @@ def test_anything_else_is_not_the_sdks_timeout(error: BaseException) -> None:
 
 
 @pytest.mark.parametrize(
-    "error",
+    ("error", "reason"),
     [
-        ConnectionClosedError(CONNECTION_CLOSED, "Connection closed"),
-        MCPError(CONNECTION_CLOSED, "SSE stream failed: peer closed connection"),
-        MCPError(INVALID_REQUEST, "server answered a request with 202 Accepted"),
-        MCPError(INVALID_REQUEST, "Redirect to https://other.example/mcp not followed; use that URL as the endpoint"),
-        MCPError(INVALID_REQUEST, "Redirect to http://a.example/mcp not followed: it would downgrade\nthis endpoint."),
-        MCPError(CONNECTION_CLOSED, "HTTP request failed: ConnectError"),
-        UnreadAnswerError(MCPError(CONNECTION_CLOSED, "closed")),
+        (ConnectionClosedError(CONNECTION_CLOSED, "Connection closed"), CONNECTION_CLOSED_REASON),
+        (UnreadAnswerError(MCPError(CONNECTION_CLOSED, "closed")), CONNECTION_CLOSED_REASON),
+        (MCPError(CONNECTION_CLOSED, "SSE stream failed: peer closed connection"), CONNECTION_CLOSED_REASON),
+        (SessionNotFoundError(INVALID_REQUEST, "Session terminated"), SESSION_LOST_REASON),
+        (MCPError(INVALID_REQUEST, "server answered a request with 202 Accepted"), NO_ANSWER_REASON),
+        (MCPError(INVALID_REQUEST, "Redirect to https://b.example/mcp not followed; use that URL"), NO_ANSWER_REASON),
+        (
+            MCPError(INVALID_REQUEST, "Redirect to http://b.example/mcp not followed: it\ndowngrades"),
+            NO_ANSWER_REASON,
+        ),
+        (MCPError(INVALID_REQUEST, "Unexpected content type: text/html; charset=utf-8"), NO_ANSWER_REASON),
+        (MCPError(PARSE_ERROR, "Failed to parse JSON response: 1 validation error\n  input"), NO_ANSWER_REASON),
+        (MCPError(PARSE_ERROR, "Failed to parse SSE message: bad"), NO_ANSWER_REASON),
+        (MCPError(PARSE_ERROR, "Server response contains undecodable text"), NO_ANSWER_REASON),
     ],
     ids=[
-        "typed",
+        "closed",
+        "unread-answer",
         "sse-stream-failed",
+        "session-lost",
         "202-accepted",
         "redirect",
         "redirect-downgrade",
-        "legacy-sse-send-failed",
-        "unread-answer",
+        "content-type",
+        "json-parse",
+        "sse-parse",
+        "stdio-undecodable",
     ],
 )
-def test_the_sdks_closed_connections_are_closed(error: MCPError) -> None:
-    assert is_connection_closed(error)
+def test_the_sdks_unanswered_requests_say_why(error: MCPError, reason: str) -> None:
+    assert unanswered_reason(error) == reason
+    assert is_unanswered(error)
 
 
 @pytest.mark.parametrize(
@@ -57,25 +76,30 @@ def test_the_sdks_closed_connections_are_closed(error: MCPError) -> None:
     [
         MCPError(CONNECTION_CLOSED, "Connection closed"),
         MCPError(CONNECTION_CLOSED, "Internal error"),
+        MCPError(CONNECTION_CLOSED, "HTTP request failed: ConnectError"),
         MCPError(CONNECTION_CLOSED, "SSE stream failed: x", {"upstream": True}),
-        HTTPRefusedCallError(MCPError(CONNECTION_CLOSED, "HTTP request failed: ConnectError"), 502),
-        MCPError(-32603, "SSE stream failed: x"),
+        HTTPRefusedCallError(MCPError(INVALID_REQUEST, "Unexpected content type: text/html"), 502),
         MCPError(CONNECTION_CLOSED, "server answered a request with 202 Accepted"),
         MCPError(INVALID_REQUEST, "Invalid request"),
+        MCPError(PARSE_ERROR, "Parse error"),
+        MCPError(-32603, "SSE stream failed: x"),
         RequestTimeoutError(REQUEST_TIMEOUT, "Request 'tools/list' timed out"),
         ConnectionError(),
     ],
     ids=[
-        "server-message",
+        "server-connection-closed",
         "server-generic",
+        "server-echoing-an-old-sdk-message",
         "with-data",
         "with-http-status",
-        "other-code",
         "202-message-under-another-code",
         "server-invalid-request",
+        "server-parse-error",
+        "other-code",
         "timeout",
         "not-mcp",
     ],
 )
-def test_a_servers_own_error_is_not_a_closed_connection(error: BaseException) -> None:
-    assert not is_connection_closed(error)
+def test_a_servers_own_error_is_its_answer(error: BaseException) -> None:
+    assert unanswered_reason(error) is None
+    assert not is_unanswered(error)
