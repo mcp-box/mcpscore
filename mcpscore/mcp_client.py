@@ -1601,11 +1601,14 @@ class MCPClient:
             self._unread_calls.discard(key)
 
     async def _cap_answer(self, response: httpx2.Response) -> None:
-        """Bound the answer body's read, and remember the call whose answer was cut off."""
+        """Bound the answer body's read, and remember the call whose answer was cut off.
+
+        A throttled answer is not remembered: its status, not its body, is what the call reports.
+        """
         key = await self._request_key(response.request)
 
         def record() -> None:
-            if key is not None:
+            if key is not None and response.status_code not in THROTTLED_STATUSES:
                 self._unread_calls.add(key)
 
         cap_body(response, record)

@@ -145,6 +145,23 @@ async def test_oversized_listing_page_is_recorded_as_unread(
         await client.cleanup()
 
 
+async def test_an_oversized_throttled_listing_answer_keeps_its_status() -> None:
+    def answer(body: dict[str, Any]) -> httpx2.Response | None:
+        if body.get("method") != "tools/list":
+            return None
+        return httpx2.Response(429, headers={"content-type": "application/json"}, stream=_Body(_endless))
+
+    client, connected = await _connect(_server(answer))
+    try:
+        assert connected
+        async with asyncio.timeout(DEADLINE_S):
+            assert await client.list_tools() is None
+        assert client.listing_errors["tools"]["http_status"] == 429
+        assert client._unread_calls == set()
+    finally:
+        await client.cleanup()
+
+
 async def test_oversized_resource_read_is_unobserved() -> None:
     def answer(body: dict[str, Any]) -> httpx2.Response | None:
         return _answer(_Body(_endless)) if body.get("method") == "resources/read" else None
