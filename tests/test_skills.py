@@ -329,6 +329,22 @@ class TestCollector:
             1,
         )
 
+    async def test_a_throttled_later_directory_page_is_recorded_apart(self):
+        from mcp.shared.exceptions import MCPError
+
+        root = "skill://a"
+        first = {"resources": [{"uri": f"{root}/SKILL.md", "name": "SKILL.md"}], "nextCursor": "1"}
+        refusal = skills.HTTPRefusedCallError(MCPError(-32603, "Too Many Requests"), 429)
+        session = FakeSession(
+            [{"skills": [entry("a")]}],
+            directories={f"{root}|": first},
+            errors={"resources/directory/read:1": refusal},
+        )
+        (root_read, *_) = (await collect_skills(session, {"directoryRead": True})).directory_reads
+        assert root_read.error is None
+        assert root_read.page_error == {"outcome": "throttled", "http_status": 429}
+        assert len(root_read.resources or []) == 1
+
     @pytest.mark.parametrize("error", [sdk_timeout("skills/list"), RuntimeError("gone")])
     async def test_unknown_directory_needs_a_whole_root_listing(self, error: Exception):
         root = "skill://a"

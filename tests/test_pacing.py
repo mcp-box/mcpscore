@@ -202,6 +202,20 @@ async def test_a_tool_call_is_never_sent_twice(use_pacer) -> None:
     assert calls.count("tools/list") > 1
 
 
+async def test_a_throttled_tool_call_still_pauses_the_requests_after_it(use_pacer) -> None:
+    clock = FakeClock()
+    use_pacer(_pacer(clock))
+    answers = iter([httpx2.Response(429, headers={"Retry-After": "5"}), httpx2.Response(200)])
+
+    async with async_client(transport=httpx2.MockTransport(lambda _request: next(answers))) as client:
+        tool = await client.post(URL, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}})
+        assert clock.sleeps == []
+        after = await client.post(URL, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+
+    assert (tool.status_code, after.status_code) == (429, 200)
+    assert clock.sleeps == [5.0]
+
+
 def test_a_post_whose_body_was_not_read_is_never_retried() -> None:
     async def body():
         yield b'{"method": "tools/call"}'

@@ -1335,7 +1335,8 @@ class MCPAuditor:
         errors: list[dict[str, Any] | None] = []
         if (skills := self.audit_data.skills) is not None:
             errors += [get.error for get in skills.gets]
-            errors += [read.error for read in skills.directory_reads]
+            errors += [skills.unknown_get.error] if skills.unknown_get is not None else []
+            errors += [read.error or read.page_error for read in skills.directory_reads]
             errors += [{"http_status": file.http_status} for file in skills.files.values()]
         if (apps := self.audit_data.apps) is not None:
             errors += [read.error for read in apps.reads.values()]

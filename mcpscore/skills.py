@@ -126,6 +126,8 @@ class DirectoryRead:
     error: dict[str, Any] | None = None
     incomplete: bool = False
     """A later page failed, or the page limit was reached."""
+    page_error: dict[str, Any] | None = None
+    """The unobserved failure (a timeout, throttling) of a later page; the children received stay recorded."""
 
 
 @dataclass
@@ -864,6 +866,8 @@ async def _read_directory(session: SkillsSession, uri: str, kind: str, reads: li
             elif error["outcome"] not in UNOBSERVED_OUTCOMES:
                 # An answered failure on a later page is judged; the children received stay recorded.
                 read.error = error
+            else:
+                read.page_error = error
             return read
         read.error = None
         items = result.get("resources") if isinstance(result, dict) else None

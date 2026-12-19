@@ -1045,6 +1045,19 @@ class TestThrottledReport:
 
         assert auditor.throttled_report() == {"probes": 0, "listings": [], "calls": 4, "statuses": [429, 503]}
 
+    def test_counts_the_unknown_skill_get_and_later_directory_pages(self) -> None:
+        from mcpscore.skills import DirectoryRead, SkillGet, SkillsEvidence
+
+        throttled = {"outcome": "throttled", "http_status": 429}
+        auditor = MCPAuditor()
+        auditor.audit_data.skills = SkillsEvidence(
+            entries=[],
+            unknown_get=SkillGet("skill://nope", error=throttled),
+            directory_reads=[DirectoryRead("skill://a/", "skill_root", resources=[], page_error=throttled)],
+        )
+
+        assert auditor.throttled_report() == {"probes": 0, "listings": [], "calls": 2, "statuses": [429]}
+
     def test_an_unthrottled_audit_reports_none(self) -> None:
         from mcpscore.probes import ProbeOutcome, ProbeResult
 

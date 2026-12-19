@@ -237,7 +237,8 @@ async def paced_send(
     while True:
         await pacer.wait_turn()
         response = await send()
-        if not retry or not pacer.schedule(response, attempt):
+        # Scheduled even when not retried, so the shared pause still holds back the requests after it.
+        if not pacer.schedule(response, attempt) or not retry:
             return response
         await close(response)
         attempt += 1
