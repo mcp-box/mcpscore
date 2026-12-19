@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from email.utils import format_datetime
+import json
+import time
 
 import httpx2
 import pytest
@@ -83,7 +85,17 @@ class TestWaitHint:
     def test_reads_the_wait_the_server_names(self, headers: dict[str, str], expected: float) -> None:
         assert wait_hint(_response(429, **headers), NOW_WALL) == pytest.approx(expected)
 
-    @pytest.mark.parametrize("headers", [{}, {"Retry-After": "soon"}, {"RateLimit": "limit=30"}])
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"Retry-After": "soon"},
+            {"RateLimit": "limit=30"},
+            {"Retry-After": "9" * 400},
+            {"RateLimit-Reset": "9" * 5000},
+        ],
+        ids=["none", "not-a-number", "no-reset", "beyond-float", "beyond-int-digits"],
+    )
     def test_no_usable_hint_is_none(self, headers: dict[str, str]) -> None:
         assert wait_hint(_response(429, **headers), NOW_WALL) is None
 
@@ -172,6 +184,24 @@ class TestPacedSend:
         assert clock.sleeps == [8.0]
 
 
+async def test_a_tool_call_is_never_sent_twice(use_pacer) -> None:
+    clock = FakeClock()
+    use_pacer(_pacer(clock))
+    calls: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(json.loads(request.content)["method"])
+        return httpx2.Response(503, headers={"Retry-After": "1"})
+
+    async with async_client(transport=httpx2.MockTransport(handler)) as client:
+        tool = await client.post(URL, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}})
+        listing = await client.post(URL, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+
+    assert tool.status_code == listing.status_code == 503
+    assert calls.count("tools/call") == 1
+    assert calls.count("tools/list") > 1
+
+
 async def _close(response: httpx2.Response) -> None:
     await response.aclose()
 
@@ -239,10 +269,22 @@ async def test_a_deadline_set_during_a_pause_starts_after_it(use_pacer) -> None:
     pacer.schedule(_response(429, **{"Retry-After": "30"}), attempt=1)
 
     with pacing.paced_deadline(1) as deadline:
-        assert deadline.remaining() > 30
+        assert deadline.remaining() == pytest.approx(1, abs=0.1)
+        assert deadline._at - time.monotonic() == pytest.approx(31, abs=0.1)
         pacer.schedule(_response(429, **{"Retry-After": "60"}), attempt=1)
-        assert deadline.remaining() > 60
+        assert deadline.remaining() == pytest.approx(1, abs=0.1)
+        assert deadline._at - time.monotonic() == pytest.approx(61, abs=0.1)
     assert pacer._deadlines == []
+
+
+async def test_a_page_timeout_from_a_deadline_counts_the_running_pause_once(use_pacer) -> None:
+    pacer = use_pacer(ThrottlePacer(DEFAULT_MAX_WAIT_S))
+    with pacing.paced_deadline(5) as deadline:
+        pacer.schedule(_response(429, **{"Retry-After": "20"}), attempt=1)
+        async with paced_timeout(deadline.remaining()) as page:
+            when = page.when()
+            assert when is not None
+            assert when - asyncio.get_running_loop().time() == pytest.approx(25, abs=0.1)
 
 
 async def test_paced_wait_for_with_no_time_left_never_runs_the_call() -> None:

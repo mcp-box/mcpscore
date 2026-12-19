@@ -704,11 +704,14 @@ def _watch_throttling() -> Generator[list[int]]:
 
 
 def _unless_throttled(result: ProbeResult, answers: list[int]) -> ProbeResult:
-    """Turn a result into ``ERROR`` when any of its requests was throttled, so no rule judges it.
+    """Turn a result into a throttled ``ERROR`` when any of its requests was throttled, so no rule judges it.
 
-    A 429 reads as a rejection to a probe that expects one and as a failure to a probe that expects an answer.
+    A 429 reads as a rejection to a probe that expects one and as a failure to a probe that expects an answer. An
+    error without an HTTP status of its own is put down to the throttling, so the report counts it.
     """
-    if not answers or result.outcome not in (ProbeOutcome.SUPPORTED, ProbeOutcome.UNSUPPORTED):
+    if not answers or result.outcome not in (ProbeOutcome.SUPPORTED, ProbeOutcome.UNSUPPORTED, ProbeOutcome.ERROR):
+        return result
+    if result.outcome is ProbeOutcome.ERROR and "http_status" in result.details:
         return result
     return throttled_result(result.probe_id, answers[0])
 

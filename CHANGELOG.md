@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names in `Retry-After` or `RateLimit-Reset`), mcpscore waits as asked and
   retries, up to 150 seconds per audit. All requests wait behind one shared
   pause. `--throttle-wait SECONDS` changes the limit; `0` turns waiting off.
+  A `--smoke` tool call is never sent twice.
 - A `throttled` field in the JSON report, SARIF and JUnit says what the
   server's rate limiting still left unobserved (probes, listings and the
   statuses). The CLI prints a `THROTTLED` score line and a warning, and

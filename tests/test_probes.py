@@ -2437,6 +2437,15 @@ def _throttling(handler, method: str, status: int = 429):
 
 
 @pytest.mark.asyncio
+async def test_an_error_on_a_throttled_exchange_is_reported_as_throttled():
+    plain = ProbeResult("p", ProbeOutcome.ERROR, {"exception": "ValueError"})
+    own_status = ProbeResult("p", ProbeOutcome.ERROR, {"http_status": 500})
+
+    assert probes._unless_throttled(plain, [429]).details["http_status"] == 429
+    assert probes._unless_throttled(own_status, [429]) is own_status
+    assert probes._unless_throttled(plain, []) is plain
+
+
 async def test_catalog_connection_probe_leaves_only_the_throttled_surface_unjudged():
     first_catalogs = {"tools": [], "resources": [{"uri": "file:///a"}], "prompts": [{"name": "review"}]}
     second_catalogs = {**first_catalogs, "resources": [{"uri": "file:///b"}]}

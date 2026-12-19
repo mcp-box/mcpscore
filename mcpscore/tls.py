@@ -44,6 +44,7 @@ nothing constructs ``httpx2.AsyncClient`` directly.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -252,7 +253,19 @@ class _PacedAsyncClient(httpx2.AsyncClient):
         async def close(response: httpx2.Response) -> None:
             await response.aclose()
 
-        return await paced_send(once, close)
+        return await paced_send(once, close, retry=not _calls_a_tool(request))
+
+
+def _calls_a_tool(request: httpx2.Request) -> bool:
+    """Say whether *request* carries a JSON-RPC ``tools/call``, which may have run before a throttled answer."""
+    if request.method != "POST":
+        return False
+    try:
+        body = json.loads(request.content)
+    except (httpx2.RequestNotRead, ValueError):
+        return False
+    messages = body if isinstance(body, list) else [body]
+    return any(isinstance(message, dict) and message.get("method") == "tools/call" for message in messages)
 
 
 def async_client(**kwargs: Any) -> httpx2.AsyncClient:

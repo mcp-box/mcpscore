@@ -45,10 +45,10 @@ _RESET_PARAM = re.compile(r"(?:^|[;,\s])(?:reset|t)\s*=\s*(\d+)")
 def _seconds(value: str, now_wall: float) -> float | None:
     """Read a wait from a ``Retry-After`` or reset value: delta seconds, a Unix time, or an HTTP date."""
     value = value.strip()
-    if value.isdigit():
-        number = int(value)
-        return max(0.0, number - now_wall) if number > _EPOCH_THRESHOLD else float(number)
     try:
+        if value.isdigit():
+            number = int(value)
+            return max(0.0, number - now_wall) if number > _EPOCH_THRESHOLD else float(number)
         return max(0.0, parsedate_to_datetime(value).timestamp() - now_wall)
     except (TypeError, ValueError, IndexError, OverflowError):
         return None
@@ -89,6 +89,10 @@ class ThrottlePacer:
         self._paused_until = 0.0
         self._exhausted = max_wait_s <= 0
         self._deadlines: list[Callable[[float], None]] = []
+
+    def pause_left(self) -> float:
+        """Return the seconds left of the shared pause, 0 when none is running."""
+        return max(self._paused_until - self._clock(), 0.0)
 
     async def wait_turn(self) -> None:
         """Wait until the shared pause is over, however often it is extended meanwhile."""
@@ -173,13 +177,18 @@ async def paced_wait_for(call: Awaitable[_T], seconds: float) -> _T:
 class PacedDeadline:
     """A point in time that moves back by every pause of the audit, for loops that budget several calls."""
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, pacer: ThrottlePacer | None = None) -> None:
         super().__init__()
         self._at = time.monotonic() + seconds
+        self._pacer = pacer
 
     def remaining(self) -> float:
-        """Return the seconds left, never below 0."""
-        return max(self._at - time.monotonic(), 0.0)
+        """Return the seconds of work left, never below 0: a running pause is not counted.
+
+        A pace-aware timeout given this value adds the running pause itself.
+        """
+        pause = self._pacer.pause_left() if self._pacer is not None else 0.0
+        return max(self._at - time.monotonic() - pause, 0.0)
 
     def extend(self, seconds: float) -> None:
         """Move the deadline back by *seconds*."""
@@ -189,8 +198,8 @@ class PacedDeadline:
 @contextmanager
 def paced_deadline(seconds: float) -> Generator[PacedDeadline]:
     """Yield a deadline *seconds* away that the audit's rate-limit pauses move back until the block ends."""
-    deadline = PacedDeadline(seconds)
     pacer = _current_pacer.get()
+    deadline = PacedDeadline(seconds, pacer)
     if pacer is None:
         yield deadline
         return
@@ -214,8 +223,13 @@ def start_throttle_pacing(max_wait_s: float = DEFAULT_MAX_WAIT_S) -> ThrottlePac
 async def paced_send(
     send: Callable[[], Awaitable[httpx2.Response]],
     close: Callable[[httpx2.Response], Awaitable[None]],
+    *,
+    retry: bool = True,
 ) -> httpx2.Response:
-    """Send a request through the current pacer, retrying a throttled answer while the budget lasts."""
+    """Send a request through the current pacer, retrying a throttled answer while the budget lasts.
+
+    Without *retry* the request still waits out a running pause, but is sent once and its answer returned as is.
+    """
     pacer = _current_pacer.get()
     if pacer is None:
         return await send()
@@ -223,7 +237,7 @@ async def paced_send(
     while True:
         await pacer.wait_turn()
         response = await send()
-        if not pacer.schedule(response, attempt):
+        if not retry or not pacer.schedule(response, attempt):
             return response
         await close(response)
         attempt += 1
