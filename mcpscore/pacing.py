@@ -207,6 +207,12 @@ def paced_deadline(seconds: float) -> Generator[PacedDeadline]:
         yield deadline
 
 
+def plus_running_pause(seconds: float) -> float:
+    """Return *seconds* plus what is left of the shared pause, for a request about to wait behind it."""
+    pacer = _current_pacer.get()
+    return seconds + (pacer.pause_left() if pacer is not None else 0.0)
+
+
 def paced_wait_budget() -> float:
     """Return the most time pacing can add to a request in this context: 0 when pacing is off."""
     pacer = _current_pacer.get()

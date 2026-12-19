@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from mcp.shared.exceptions import MCPError
 
 from .mcp_client import RawRequest, RawResult
+from .pacing import plus_running_pause
 from .sdk_errors import is_sdk_timeout, unanswered_reason
 from .smoke import SMOKE_CALL_TIMEOUT_S
 
@@ -38,7 +39,9 @@ async def call_tool_raw(session: ClientSession, tool: str, arguments: dict[str, 
     # tool's outputSchema and raises on a mismatch, which would discard the evidence.
     request = RawRequest(method="tools/call", params={"name": tool, "arguments": arguments})
     try:
-        raw = await session.send_request(request, RawResult, request_read_timeout_seconds=SMOKE_CALL_TIMEOUT_S)
+        raw = await session.send_request(
+            request, RawResult, request_read_timeout_seconds=plus_running_pause(SMOKE_CALL_TIMEOUT_S)
+        )
     except MCPError as exc:
         if is_sdk_timeout(exc):
             return ProbeCallOutcome(answered=False, failure=f"no answer within {SMOKE_CALL_TIMEOUT_S:.0f}s")

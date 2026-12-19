@@ -216,6 +216,30 @@ async def test_a_throttled_tool_call_still_pauses_the_requests_after_it(use_pace
     assert clock.sleeps == [5.0]
 
 
+async def test_a_smoke_call_timeout_leaves_room_for_the_running_pause(use_pacer) -> None:
+    assert pacing.plus_running_pause(30) == 30
+    pacer = use_pacer(ThrottlePacer(DEFAULT_MAX_WAIT_S))
+    pacer.schedule(_response(429, **{"Retry-After": "40"}), attempt=1)
+    assert pacing.plus_running_pause(30) == pytest.approx(70, abs=0.1)
+
+
+async def test_smoke_calls_get_the_running_pause_on_top_of_their_timeout(use_pacer) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from mcpscore.smoke import SMOKE_CALL_TIMEOUT_S
+    from mcpscore.smoke_probe import call_tool_raw
+
+    pacer = use_pacer(ThrottlePacer(DEFAULT_MAX_WAIT_S))
+    pacer.schedule(_response(429, **{"Retry-After": "40"}), attempt=1)
+    session = MagicMock()
+    session.send_request = AsyncMock(return_value=MagicMock(model_extra={"content": []}))
+
+    await call_tool_raw(session, "echo", {})
+
+    timeout = session.send_request.await_args.kwargs["request_read_timeout_seconds"]
+    assert timeout == pytest.approx(SMOKE_CALL_TIMEOUT_S + 40, abs=0.1)
+
+
 def test_a_post_whose_body_was_not_read_is_never_retried() -> None:
     async def body():
         yield b'{"method": "tools/call"}'
