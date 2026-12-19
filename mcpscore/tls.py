@@ -257,12 +257,17 @@ class _PacedAsyncClient(httpx2.AsyncClient):
 
 
 def _calls_a_tool(request: httpx2.Request) -> bool:
-    """Say whether *request* carries a JSON-RPC ``tools/call``, which may have run before a throttled answer."""
+    """Say whether *request* may carry a JSON-RPC ``tools/call``, which may have run before a throttled answer.
+
+    A POST whose body was not read, such as a redirected one, is assumed to.
+    """
     if request.method != "POST":
         return False
     try:
         body = json.loads(request.content)
-    except (httpx2.RequestNotRead, ValueError):
+    except httpx2.RequestNotRead:
+        return True
+    except ValueError:
         return False
     messages = body if isinstance(body, list) else [body]
     return any(isinstance(message, dict) and message.get("method") == "tools/call" for message in messages)

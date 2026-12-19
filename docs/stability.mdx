@@ -106,7 +106,7 @@ change bumps `schema_version`.
 | `authenticated` | bool | An `Authorization` credential was sent. Never the credential itself |
 | `partial` | bool | Only the observable surface of an auth-gated server was scored |
 | `partial_reason` | string or null | Why the audit was partial |
-| `throttled` | object or null | What the server's rate limiting left unobserved: `probes` (count), `listings` (catalog names) and `statuses` (HTTP statuses). `null` when nothing was. The score covers only what was observed |
+| `throttled` | object or null | What the server's rate limiting left unobserved: `probes` (count), `listings` (catalog names), `calls` (count of skills and MCP Apps calls after the listings) and `statuses` (HTTP statuses). `null` when nothing was. The score covers only what was observed |
 | `incomplete_listings` | array | Catalogs whose paginated listing could not be fully collected |
 | `listing_errors` | object | Sanitized errors keyed by catalog name. Values carry `outcome`, `page_index`, optional `error_code`, and optional bounded `issues`, `issues_total`, `issues_omitted` |
 | `server_info` | object or null | `name` and `version` the server reported. `null` when identity was never observed |

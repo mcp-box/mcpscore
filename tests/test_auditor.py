@@ -999,7 +999,12 @@ class TestThrottledReport:
         }
         auditor.audit_data.skills = SkillsEvidence(list_error={"outcome": "throttled", "http_status": 408})
 
-        assert auditor.throttled_report() == {"probes": 2, "listings": ["skills", "tools"], "statuses": [408, 429, 503]}
+        assert auditor.throttled_report() == {
+            "probes": 2,
+            "listings": ["skills", "tools"],
+            "calls": 0,
+            "statuses": [408, 429, 503],
+        }
         assert auditor.get_audit_report()["throttled"] == auditor.throttled_report()
 
     @pytest.mark.parametrize(
@@ -1020,7 +1025,25 @@ class TestThrottledReport:
         auditor = MCPAuditor()
         auditor.audit_data.skills = SkillsEvidence(**evidence)
 
-        assert auditor.throttled_report() == {"probes": 0, "listings": ["skills"], "statuses": [429]}
+        assert auditor.throttled_report() == {"probes": 0, "listings": ["skills"], "calls": 0, "statuses": [429]}
+
+    def test_counts_throttled_skills_and_apps_calls(self) -> None:
+        from mcpscore.apps import AppsEvidence, UiRead
+        from mcpscore.skills import DirectoryRead, SkillFile, SkillGet, SkillsEvidence
+
+        throttled = {"outcome": "throttled", "http_status": 429}
+        auditor = MCPAuditor()
+        auditor.audit_data.skills = SkillsEvidence(
+            entries=[],
+            gets=[SkillGet("skill://a", error=throttled), SkillGet("skill://b", error={"outcome": "rpc_error"})],
+            directory_reads=[
+                DirectoryRead("skill://a/", "skill_root", error={"outcome": "throttled", "http_status": 503})
+            ],
+            files={"skill://a/SKILL.md": SkillFile("skill://a/SKILL.md", error="throttled", http_status=429)},
+        )
+        auditor.audit_data.apps = AppsEvidence(reads={"ui://x": UiRead("ui://x", error=throttled)})
+
+        assert auditor.throttled_report() == {"probes": 0, "listings": [], "calls": 4, "statuses": [429, 503]}
 
     def test_an_unthrottled_audit_reports_none(self) -> None:
         from mcpscore.probes import ProbeOutcome, ProbeResult

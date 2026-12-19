@@ -1321,9 +1321,25 @@ class MCPAuditor:
             if throttled:
                 listings.append("skills")
                 statuses.update(throttled)
-        if not probes and not listings:
+        calls = 0
+        for status in self._extension_call_statuses():
+            if status in THROTTLED_STATUSES:
+                calls += 1
+                statuses.add(status)
+        if not probes and not listings and not calls:
             return None
-        return {"probes": probes, "listings": sorted(listings), "statuses": sorted(statuses)}
+        return {"probes": probes, "listings": sorted(listings), "calls": calls, "statuses": sorted(statuses)}
+
+    def _extension_call_statuses(self) -> list[int | None]:
+        """Return the HTTP status of each failed skills and MCP Apps call after the listings."""
+        errors: list[dict[str, Any] | None] = []
+        if (skills := self.audit_data.skills) is not None:
+            errors += [get.error for get in skills.gets]
+            errors += [read.error for read in skills.directory_reads]
+            errors += [{"http_status": file.http_status} for file in skills.files.values()]
+        if (apps := self.audit_data.apps) is not None:
+            errors += [read.error for read in apps.reads.values()]
+        return [error.get("http_status") for error in errors if error]
 
     def _credential_challenge_report(self) -> dict | None:
         """Report a credential refusal sent as a JSON-RPC error instead of HTTP 401/403, without scoring it.

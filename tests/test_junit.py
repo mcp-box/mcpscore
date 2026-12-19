@@ -183,11 +183,13 @@ class TestEnvelope:
         assert props["partial_reason"] == "Gated at https://mcp.example.com/mcp"
 
     def test_a_throttled_audit_says_what_went_unobserved(self) -> None:
-        root = _parse(_report(throttled={"probes": 21, "listings": ["skills", "tools"], "statuses": [429, 503]}))
+        throttled = {"probes": 21, "listings": ["skills", "tools"], "calls": 3, "statuses": [429, 503]}
+        root = _parse(_report(throttled=throttled))
         props = {p.get("name"): p.get("value") for p in _suite(root, "security").iter("property")}
         assert props["throttled_probes"] == "21"
         assert props["throttled_listings"] == "skills,tools"
         assert props["throttled_statuses"] == "429,503"
+        assert props["throttled_calls"] == "3"
 
     def test_an_unthrottled_audit_has_no_throttled_properties(self) -> None:
         names = {p.get("name") for p in _suite(_parse(_report()), "security").iter("property")}

@@ -706,10 +706,11 @@ def _watch_throttling() -> Generator[list[int]]:
 def _unless_throttled(result: ProbeResult, answers: list[int]) -> ProbeResult:
     """Turn a result into a throttled ``ERROR`` when any of its requests was throttled, so no rule judges it.
 
-    A 429 reads as a rejection to a probe that expects one and as a failure to a probe that expects an answer. An
-    error without an HTTP status of its own is put down to the throttling, so the report counts it.
+    A 429 reads as a rejection to a probe that expects one and as a failure to a probe that expects an answer, and a
+    throttled discovery can look like nothing to probe. An error without an HTTP status of its own is put down to the
+    throttling, so the report counts it.
     """
-    if not answers or result.outcome not in (ProbeOutcome.SUPPORTED, ProbeOutcome.UNSUPPORTED, ProbeOutcome.ERROR):
+    if not answers:
         return result
     if result.outcome is ProbeOutcome.ERROR and "http_status" in result.details:
         return result
@@ -1847,6 +1848,7 @@ async def _probe_catalog_connection_independence(
             await asyncio.gather(first_task, second_task, return_exceptions=True)
             raise
 
+    discover_throttled: list[int] = []
     try:
         with _watch_throttling() as discover_throttled:
             first_discover, second_discover = await gather_pair(
@@ -1863,20 +1865,26 @@ async def _probe_catalog_connection_independence(
         if failures is not None:
             for probe_id in CATALOG_CONNECTION_PROBE_IDS:
                 failures.record(probe_id, exc)
-        return {
-            probe_id: ProbeResult(
-                probe_id,
-                ProbeOutcome.ERROR,
-                {"exception": type(exc).__name__, "reason": str(exc)},
-            )
-            for probe_id in CATALOG_CONNECTION_PROBE_IDS
-        }
+        return _unless_discovery_throttled(
+            discover_throttled,
+            {
+                probe_id: ProbeResult(
+                    probe_id,
+                    ProbeOutcome.ERROR,
+                    {"exception": type(exc).__name__, "reason": str(exc)},
+                )
+                for probe_id in CATALOG_CONNECTION_PROBE_IDS
+            },
+        )
     first_capabilities = first_discover.result.get("capabilities") if first_discover.result is not None else None
     second_capabilities = second_discover.result.get("capabilities") if second_discover.result is not None else None
     if not isinstance(first_capabilities, dict) or not isinstance(second_capabilities, dict):
-        return not_applicable_results(
-            "modern declared catalog capabilities were not observable on both connections",
-            CATALOG_CONNECTION_PROBE_IDS,
+        return _unless_discovery_throttled(
+            discover_throttled,
+            not_applicable_results(
+                "modern declared catalog capabilities were not observable on both connections",
+                CATALOG_CONNECTION_PROBE_IDS,
+            ),
         )
 
     async def compare(
@@ -1965,6 +1973,13 @@ async def _probe_catalog_connection_independence(
             failures.record_result(result)
         results.append(result)
     return {result.probe_id: result for result in results}
+
+
+def _unless_discovery_throttled(throttled: list[int], results: dict[str, ProbeResult]) -> dict[str, ProbeResult]:
+    """Return *results*, or throttled errors for every catalog connection probe when discovery was throttled."""
+    if not throttled:
+        return results
+    return {probe_id: throttled_result(probe_id, throttled[0]) for probe_id in CATALOG_CONNECTION_PROBE_IDS}
 
 
 async def _probe_unauthenticated(target: _HttpTarget) -> ProbeResult:
@@ -3887,6 +3902,7 @@ async def run_all_probes(
     failures = _ProbeFailureLog(url)
 
     async def run_one(probe_id: str, http_client: httpx2.AsyncClient, auth_challenge: str | None = None) -> ProbeResult:
+        throttled: list[int] = []
         try:
             with _watch_throttling() as throttled:
                 async with paced_timeout(PROBE_RUN_DEADLINE_S):
@@ -3895,7 +3911,9 @@ async def run_all_probes(
                     )
         except Exception as e:  # noqa: BLE001 — a probe failure is data, never an audit abort
             failures.record(probe_id, e)
-            return ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": type(e).__name__})
+            return _unless_throttled(
+                ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": type(e).__name__}), throttled
+            )
         result = _unless_throttled(result, throttled)
         failures.record_result(result)
         return result

@@ -101,6 +101,7 @@ class SkillFile:
     error: str | None = None
     """``rpc_error``, ``timeout``, ``empty`` or ``exception`` when the read did not return content."""
     error_code: int | None = None
+    http_status: int | None = None
 
 
 @dataclass
@@ -924,7 +925,9 @@ async def _read(session: SkillsSession, uri: str, keep_text: bool) -> SkillFile:
         contents = await session.read_resource_contents(uri)
     except Exception as exc:  # noqa: BLE001 — a failed read is evidence, not an audit abort
         error = rpc_error(exc)
-        return SkillFile(uri, error=error["outcome"], error_code=error.get("error_code"))
+        return SkillFile(
+            uri, error=error["outcome"], error_code=error.get("error_code"), http_status=error.get("http_status")
+        )
     decoded = content_bytes(contents, uri)
     if decoded is None:
         return SkillFile(uri, error="empty")

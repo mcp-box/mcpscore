@@ -202,6 +202,18 @@ async def test_a_tool_call_is_never_sent_twice(use_pacer) -> None:
     assert calls.count("tools/list") > 1
 
 
+def test_a_post_whose_body_was_not_read_is_never_retried() -> None:
+    async def body():
+        yield b'{"method": "tools/call"}'
+
+    from mcpscore.tls import _calls_a_tool
+
+    assert _calls_a_tool(httpx2.Request("POST", URL, content=body()))
+    assert not _calls_a_tool(httpx2.Request("POST", URL, json={"method": "tools/list"}))
+    assert not _calls_a_tool(httpx2.Request("POST", URL, content=b"not json"))
+    assert not _calls_a_tool(httpx2.Request("GET", URL))
+
+
 async def _close(response: httpx2.Response) -> None:
     await response.aclose()
 

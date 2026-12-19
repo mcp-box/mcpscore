@@ -1665,6 +1665,8 @@ def log_throttled(throttled: dict) -> None:
         [f"{throttled['probes']} probe{'s' if throttled['probes'] != 1 else ''}"] if throttled["probes"] else []
     )
     unobserved += [f"the {name} listing" for name in throttled["listings"]]
+    if calls := throttled.get("calls", 0):
+        unobserved.append(f"{calls} skills or MCP Apps call{'s' if calls != 1 else ''}")
     statuses = ", ".join(f"HTTP {status}" for status in throttled["statuses"])
     logger.warning(
         "⚠️  Throttled audit: the server kept answering %s, so %s went unobserved and their checks were skipped. "
