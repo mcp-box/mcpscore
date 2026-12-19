@@ -5,14 +5,17 @@ from __future__ import annotations
 import re
 
 from mcp.shared.exceptions import ConnectionClosedError, MCPError, RequestTimeoutError
-from mcp_types import CONNECTION_CLOSED
+from mcp_types import CONNECTION_CLOSED, INVALID_REQUEST
 
-_SDK_CLOSED_MESSAGE = re.compile(
-    r"SSE stream failed: .*|server answered a request with 202 Accepted|HTTP request failed: \w+", re.DOTALL
-)
-"""The messages of the -32000 errors the SDK raises as a plain ``MCPError`` when a request's stream fails.
+_SDK_UNANSWERED = {
+    CONNECTION_CLOSED: re.compile(r"SSE stream failed: .*|HTTP request failed: \w+", re.DOTALL),
+    INVALID_REQUEST: re.compile(
+        r"server answered a request with 202 Accepted|Redirect to \S+ not followed.*", re.DOTALL
+    ),
+}
+"""The errors the SDK raises as a plain ``MCPError`` when a request ends without the server's answer, by code.
 
-The SDK raises ``ConnectionClosedError`` for the other ways a connection ends; these three keep the base class.
+The SDK raises ``ConnectionClosedError`` for the other ways a connection ends; these keep the base class.
 """
 
 
@@ -27,16 +30,14 @@ def is_sdk_timeout(exc: BaseException) -> bool:
 
 
 def is_connection_closed(exc: BaseException) -> bool:
-    """Whether *exc* is the SDK losing the connection or the response stream, not a server answering with -32000.
+    """Whether *exc* is the SDK ending a request without the server's answer, not a server's own error.
 
-    -32000 is in the implementation-defined server-error range too, and servers use it widely for their own errors.
+    Servers use -32000 (in the implementation-defined server-error range) and -32600 for their own errors, so the
+    untyped SDK errors are told apart by their exact messages.
     """
     if isinstance(exc, ConnectionClosedError):
         return True
-    return (
-        isinstance(exc, MCPError)
-        and exc.code == CONNECTION_CLOSED
-        and exc.data is None
-        and getattr(exc, "http_status", None) is None
-        and _SDK_CLOSED_MESSAGE.fullmatch(exc.message) is not None
-    )
+    if not isinstance(exc, MCPError) or exc.data is not None or getattr(exc, "http_status", None) is not None:
+        return False
+    pattern = _SDK_UNANSWERED.get(exc.code)
+    return pattern is not None and pattern.fullmatch(exc.message) is not None
