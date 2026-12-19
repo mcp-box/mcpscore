@@ -8,7 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from mcp.shared.exceptions import MCPError
-from mcp_types import Implementation, InitializeResult, ServerCapabilities, TextResourceContents
+from mcp_types import CONNECTION_CLOSED, Implementation, InitializeResult, ServerCapabilities, TextResourceContents
 import pytest
 
 from mcpscore import skills
@@ -29,7 +29,7 @@ from mcpscore.skills import (
     split_frontmatter,
 )
 
-from .sdk_fakes import sdk_timeout
+from .sdk_fakes import sdk_connection_closed, sdk_timeout
 
 
 def entry(name: str, files: dict[str, str] | None = None) -> dict[str, Any]:
@@ -732,12 +732,14 @@ class TestRobustness:
         blocks = markdown_blocks(f"one\n{control}\ntwo\n")
         assert any(control in block.text for block in blocks)
 
-    async def test_closed_connection_is_no_answer(self):
-        from mcp_types import CONNECTION_CLOSED
-
+    async def test_servers_own_connection_closed_code_is_its_answer(self):
         evidence = await collect_skills(
-            FakeSession([], errors={"skills/list:": MCPError(code=CONNECTION_CLOSED, message="closed")}), {}
+            FakeSession([], errors={"skills/list:": MCPError(code=CONNECTION_CLOSED, message="Connection closed")}), {}
         )
+        assert evidence.list_error == {"outcome": "rpc_error", "error_code": CONNECTION_CLOSED}
+
+    async def test_closed_connection_is_no_answer(self):
+        evidence = await collect_skills(FakeSession([], errors={"skills/list:": sdk_connection_closed()}), {})
         assert evidence.list_error == {"outcome": "transport", "exception": "ConnectionClosed"}
 
     async def test_deadline_on_a_later_page_keeps_earlier_pages(self, monkeypatch):

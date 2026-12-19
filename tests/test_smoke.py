@@ -31,7 +31,7 @@ from mcpscore.smoke import (
     synthesize_value,
 )
 
-from .sdk_fakes import sdk_timeout
+from .sdk_fakes import sdk_connection_closed, sdk_timeout
 
 ERROR_INVALID_PARAMS = -32602
 ERROR_METHOD_NOT_FOUND = -32601
@@ -390,8 +390,20 @@ class TestInvalidArgumentsCheck:
         assert check.verdict is SmokeVerdict.FAIL
         assert "hang" in check.message
 
+    @pytest.mark.parametrize(
+        ("code", "message"),
+        [(ERROR_CONNECTION_CLOSED, "Connection closed"), (REQUEST_TIMEOUT, "Request 'tools/call' timed out")],
+        ids=["connection-closed-code", "timeout-code"],
+    )
+    async def test_servers_own_error_with_an_sdk_code_is_a_rejection(self, code: int, message: str) -> None:
+        session = FakeSession({"reader": MCPError(code=code, message=message)})
+        check = await single_check(session, read_only_tool(), CHECK_INVALID_ARGUMENTS)
+        assert check.verdict is SmokeVerdict.PASS
+        assert check.details["error_code"] == code
+        assert check.details["called"] is True
+
     async def test_connection_closed_fails_as_crash_not_rejection(self) -> None:
-        session = FakeSession({"reader": MCPError(code=ERROR_CONNECTION_CLOSED, message="Connection closed")})
+        session = FakeSession({"reader": sdk_connection_closed()})
         check = await single_check(session, read_only_tool(), CHECK_INVALID_ARGUMENTS)
         assert check.verdict is SmokeVerdict.FAIL
         assert "crash" in check.message
@@ -469,8 +481,11 @@ class TestInvalidArgumentsCheck:
 class TestUnknownToolCheck:
     # -32050 stands in for a server-defined rejection code: the spec's
     # unknown-tool -32602 is exemplary, so any JSON-RPC error is a rejection
-    # (except the SDK-reserved timeout/connection-closed/internal codes).
-    @pytest.mark.parametrize("code", [ERROR_INVALID_PARAMS, ERROR_METHOD_NOT_FOUND, -32050])
+    # (except the SDK's own timeout and closed connection, and internal errors).
+    # A server's own -32000 and -32001 are rejections: only the SDK's error types mean no answer.
+    @pytest.mark.parametrize(
+        "code", [ERROR_INVALID_PARAMS, ERROR_METHOD_NOT_FOUND, -32050, ERROR_CONNECTION_CLOSED, REQUEST_TIMEOUT]
+    )
     async def test_any_rejection_error_passes(self, code: int) -> None:
         session = FakeSession(default=MCPError(code=code, message="Unknown tool"))
         report = await run_smoke_checks(session, [], call_all=False, catalog_complete=True)  # type: ignore[arg-type]
@@ -487,12 +502,27 @@ class TestUnknownToolCheck:
         assert str(ERROR_INTERNAL) in report.checks[0].message
         assert "crash" in report.checks[0].message
 
+    @pytest.mark.parametrize(
+        ("code", "message"),
+        [
+            (-32600, "server answered a request with 202 Accepted"),
+            (-32600, "Unexpected content type: text/html"),
+            (-32700, "Failed to parse JSON response: not JSON"),
+        ],
+        ids=["202-accepted", "content-type", "unparsable-json"],
+    )
+    async def test_an_sdk_built_error_is_not_a_rejection(self, code: int, message: str) -> None:
+        session = FakeSession(default=MCPError(code=code, message=message))
+        report = await run_smoke_checks(session, [], call_all=False, catalog_complete=True)  # type: ignore[arg-type]
+        assert report.checks[0].verdict is SmokeVerdict.FAIL
+        assert report.checks[0].message.startswith("no JSON-RPC answer on a nonexistent tool call — not a rejection")
+
     async def test_connection_closed_fails_as_crash(self) -> None:
-        """Treat the SDK's dead-transport MCPError(-32000) as a crash.
+        """Treat the SDK's ConnectionClosedError as a crash.
 
         Accepting it as a 'rejection' would let a crashed server pass.
         """
-        session = FakeSession(default=MCPError(code=ERROR_CONNECTION_CLOSED, message="Connection closed"))
+        session = FakeSession(default=sdk_connection_closed())
         report = await run_smoke_checks(session, [], call_all=False, catalog_complete=True)  # type: ignore[arg-type]
         assert report.checks[0].verdict is SmokeVerdict.FAIL
         assert "crash" in report.checks[0].message
@@ -739,7 +769,7 @@ class TestWhatCameBack:
         tools = [read_only_tool("alpha", output_schema=OUTPUT_SCHEMA)]
         for code, error in (
             (REQUEST_TIMEOUT, sdk_timeout()),
-            (ERROR_CONNECTION_CLOSED, MCPError(ERROR_CONNECTION_CLOSED, "gone")),
+            (ERROR_CONNECTION_CLOSED, sdk_connection_closed()),
         ):
             session = FakeSession({"alpha": error})
             report = await run_smoke_checks(session, tools, call_all=False, catalog_complete=True)  # type: ignore[arg-type]

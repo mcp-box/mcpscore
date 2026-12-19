@@ -39,11 +39,11 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from mcp.shared.exceptions import MCPError
-from mcp_types import CONNECTION_CLOSED, INTERNAL_ERROR as ERROR_INTERNAL, CallToolResult
+from mcp_types import INTERNAL_ERROR as ERROR_INTERNAL, CallToolResult
 
 from .diagnostics import quoted_preview
 from .probes import ERROR_INVALID_PARAMS
-from .sdk_errors import is_sdk_timeout
+from .sdk_errors import CONNECTION_CLOSED_REASON, is_sdk_timeout, is_unanswered, unanswered_reason
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -454,7 +454,7 @@ async def _check_structured_content(session: ClientSession, tool: Tool, skip_rea
         first_line = str(exc).partition("\n")[0]
         return result(SmokeVerdict.FAIL, f"declared outputSchema is not honored: {first_line}", called=True)
     except MCPError as exc:
-        answered = not is_sdk_timeout(exc) and exc.code != CONNECTION_CLOSED
+        answered = not is_sdk_timeout(exc) and not is_unanswered(exc)
         message = (
             f"tools/call answered JSON-RPC error {exc.code} — the schema could not be exercised "
             "(the server may have rejected the synthesized arguments)"
@@ -462,7 +462,7 @@ async def _check_structured_content(session: ClientSession, tool: Tool, skip_rea
             else (
                 f"tools/call did not answer within {SMOKE_CALL_TIMEOUT_S:.0f}s — the schema could not be exercised"
                 if is_sdk_timeout(exc)
-                else "connection closed during tools/call — the schema could not be exercised"
+                else f"{unanswered_reason(exc)} during tools/call — the schema could not be exercised"
             )
         )
         return result(SmokeVerdict.SKIP, message, error_code=exc.code, called=answered)
@@ -479,6 +479,11 @@ async def _check_structured_content(session: ClientSession, tool: Tool, skip_rea
             "someone else's outage must not fail the build",
         )
     return result(SmokeVerdict.PASS, "structuredContent conforms to the declared outputSchema")
+
+
+def _not_a_rejection(reason: str) -> str:
+    """Name what an unanswered call was instead of a rejection: a crash when the connection closed."""
+    return "a crash, not a rejection" if reason == CONNECTION_CLOSED_REASON else "not a rejection"
 
 
 async def _check_invalid_arguments(session: ClientSession, tool: Tool, skip_reason: str | None) -> SmokeCheckResult:
@@ -510,19 +515,18 @@ async def _check_invalid_arguments(session: ClientSession, tool: Tool, skip_reas
         )
         observed["called"] = True
     except MCPError as exc:
-        observed["called"] = not is_sdk_timeout(exc) and exc.code != CONNECTION_CLOSED
+        observed["called"] = not is_sdk_timeout(exc) and not is_unanswered(exc)
         if is_sdk_timeout(exc):
             return result(
                 SmokeVerdict.FAIL,
                 f"no answer within {SMOKE_CALL_TIMEOUT_S:.0f}s of a schema-invalid call — a hang, not a rejection",
                 error_code=exc.code,
             )
-        if exc.code == CONNECTION_CLOSED:
-            # The SDK reports a dead transport as this MCPError — a crash,
-            # not the server rejecting anything.
+        if (reason := unanswered_reason(exc)) is not None:
+            # The SDK ended the call without the server's answer: nothing was rejected.
             return result(
                 SmokeVerdict.FAIL,
-                "connection closed on a schema-invalid call — a crash, not a rejection",
+                f"{reason} on a schema-invalid call — {_not_a_rejection(reason)}",
                 error_code=exc.code,
             )
         if exc.code == ERROR_INTERNAL:
@@ -590,17 +594,17 @@ async def _check_unknown_tool(session: ClientSession, unknown_name: str) -> Smok
     except MCPError as exc:
         # The spec's -32602 for an unknown tool is an example, not a mandate: any
         # JSON-RPC error is a rejection. The failures are the non-rejections: a hang, a
-        # dead transport (CONNECTION_CLOSED) and an internal error.
+        # dead transport and an internal error.
         if is_sdk_timeout(exc):
             return result(
                 SmokeVerdict.FAIL,
                 f"no answer within {SMOKE_CALL_TIMEOUT_S:.0f}s of calling a nonexistent tool — a hang, not a rejection",
                 error_code=exc.code,
             )
-        if exc.code == CONNECTION_CLOSED:
+        if (reason := unanswered_reason(exc)) is not None:
             return result(
                 SmokeVerdict.FAIL,
-                "connection closed on a nonexistent tool call — a crash, not a rejection",
+                f"{reason} on a nonexistent tool call — {_not_a_rejection(reason)}",
                 error_code=exc.code,
             )
         if exc.code == ERROR_INTERNAL:
