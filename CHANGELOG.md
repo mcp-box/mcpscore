@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The MCP Python SDK is upgraded to `mcp` 2.4.0 (from 2.3.0). Scores are
+  unchanged.
+
+### Fixed
+
+- `--oauth` no longer prints an SDK deprecation warning when the server
+  names no scope. The sign-in still requests every scope the authorization
+  server lists, as before.
+
 ## [1.36.0] - 2026-12-13
 
 Four rules are new. Servers whose tools declare no `outputSchema` now fail
