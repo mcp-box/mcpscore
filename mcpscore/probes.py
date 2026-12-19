@@ -60,6 +60,7 @@ from mcp_types import JSONRPCRequest
 from pydantic import TypeAdapter
 
 from mcpscore.credential_challenge import is_credential_challenge
+from mcpscore.pacing import paced_timeout
 from mcpscore.redirects import REDIRECT_STATUSES, send_within_origin
 from mcpscore.report_evidence import report_evidence
 from mcpscore.skills import HTTPRefusedCallError
@@ -886,7 +887,7 @@ class _HttpTarget:
             request.headers.pop(header, None)
         response: httpx2.Response | None = None
         try:
-            async with asyncio.timeout(PROBE_TIMEOUT_S):
+            async with paced_timeout(PROBE_TIMEOUT_S):
                 response = (
                     await send_within_origin(self.client, request, stream=True, **_no_client_auth(anonymous))
                     if follow_redirects
@@ -968,45 +969,47 @@ class _HttpTarget:
         """
         probe_headers = {**headers, "Accept-Encoding": "identity"}
         try:
-            async with asyncio.timeout(PROBE_TIMEOUT_S):
-                async with self.client.stream(
+            async with (
+                paced_timeout(PROBE_TIMEOUT_S),
+                self.client.stream(
                     "POST",
                     self.url,
                     content=content,
                     headers=probe_headers,
                     timeout=PROBE_TIMEOUT_S,
                     follow_redirects=False,
-                ) as response:
-                    status_code = response.status_code
-                    _note_status(status_code)
-                    response_headers = dict(response.headers)
-                    encoding = response.headers.get("content-encoding", "").strip().lower()
-                    encoded = encoding not in ("", "identity")
-                    body = bytearray()
-                    truncated = False
-                    limit = _RAW_BODY_SCAN_LIMIT if body_limit is None else body_limit(response)
-                    if limit == 0:
-                        return (
-                            _HttpProbeResponse(status_code=status_code, headers=response_headers, payload=None),
-                            None,
-                            "unread",
-                        )
-                    if not encoded:
-                        # No content-encoding, so aiter_bytes yields identity bytes and
-                        # performs no decompression — bounding the chunks bounds peak
-                        # memory. An encoded body is deliberately never iterated (the
-                        # `async with` closes it without decoding).
-                        async for chunk in response.aiter_bytes():
-                            space = limit - len(body)
-                            if len(chunk) > space:
-                                body.extend(chunk[:space])
-                                truncated = True
-                                break
-                            body.extend(chunk)
-                            if body_limit is not None and len(body) >= limit:
-                                # The caller needs no more; waiting for the next chunk could block on an open stream.
-                                truncated = True
-                                break
+                ) as response,
+            ):
+                status_code = response.status_code
+                _note_status(status_code)
+                response_headers = dict(response.headers)
+                encoding = response.headers.get("content-encoding", "").strip().lower()
+                encoded = encoding not in ("", "identity")
+                body = bytearray()
+                truncated = False
+                limit = _RAW_BODY_SCAN_LIMIT if body_limit is None else body_limit(response)
+                if limit == 0:
+                    return (
+                        _HttpProbeResponse(status_code=status_code, headers=response_headers, payload=None),
+                        None,
+                        "unread",
+                    )
+                if not encoded:
+                    # No content-encoding, so aiter_bytes yields identity bytes and
+                    # performs no decompression — bounding the chunks bounds peak
+                    # memory. An encoded body is deliberately never iterated (the
+                    # `async with` closes it without decoding).
+                    async for chunk in response.aiter_bytes():
+                        space = limit - len(body)
+                        if len(chunk) > space:
+                            body.extend(chunk[:space])
+                            truncated = True
+                            break
+                        body.extend(chunk)
+                        if body_limit is not None and len(body) >= limit:
+                            # The caller needs no more; waiting for the next chunk could block on an open stream.
+                            truncated = True
+                            break
         except TimeoutError as exc:
             msg = "the answer did not finish before the deadline"
             raise httpx2.ReadTimeout(msg) from exc
@@ -1056,7 +1059,7 @@ class _HttpTarget:
                 _strip_credentials(request, extra_headers)
             if self.credential_free:
                 _strip_client_defaults(request, self.client, self.url, headers)
-            async with asyncio.timeout(PROBE_TIMEOUT_S):
+            async with paced_timeout(PROBE_TIMEOUT_S):
                 answer = await self.client.send(
                     request, follow_redirects=False, stream=True, **_no_client_auth(anonymous)
                 )
@@ -1079,7 +1082,7 @@ class _HttpTarget:
         answered: httpx2.Response | None = None
         try:
             async with (
-                asyncio.timeout(wait_s),
+                paced_timeout(wait_s),
                 self.client.stream(
                     method,
                     self.url,
@@ -2211,7 +2214,7 @@ async def _get_json_anonymous(client: httpx2.AsyncClient, url: str) -> tuple[int
     _strip_credentials(request)
     response: httpx2.Response | None = None
     try:
-        async with asyncio.timeout(PROBE_TIMEOUT_S):
+        async with paced_timeout(PROBE_TIMEOUT_S):
             response = await send_within_origin(client, request, stream=True, auth=None)
             status = response.status_code
             _note_status(status)
@@ -3888,7 +3891,7 @@ async def run_all_probes(
     async def run_one(probe_id: str, http_client: httpx2.AsyncClient, auth_challenge: str | None = None) -> ProbeResult:
         try:
             with _watch_throttling() as throttled:
-                async with asyncio.timeout(PROBE_RUN_DEADLINE_S):
+                async with paced_timeout(PROBE_RUN_DEADLINE_S):
                     result = await _HTTP_PROBES[probe_id](
                         _HttpTarget(http_client, url, auth_challenge, injected=client is not None)
                     )

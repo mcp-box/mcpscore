@@ -157,7 +157,7 @@ than `401` or `403`. The common ones:
 | `402` | The server requires payment. | Audit it with a paid credential, or accept that mcpscore cannot. |
 | `405` | Often a symptom, not the cause. mcpscore tries Streamable HTTP (`POST`) first and then SSE (`GET`), and reports the last failure. A `POST`-only server that gave a non-MCP answer to `POST` shows up as the `GET`'s `405`. | Send the handshake yourself and read the answer: see below. |
 | `421` | The server validates the `Host` header and yours is not on its list. | Audit through a host name the server allows, or add yours to its allowed hosts. |
-| `429` | The server rate-limited the audit. | Re-run later. An audit sends a few dozen requests. |
+| `429` | The server rate-limited the audit. | mcpscore waits and retries for up to 150 s; see [the server rate-limited the audit](#the-server-rate-limited-the-audit). |
 
 To see what the server says to a `POST`, send it the request that opens
 a session. Servers on 2025-11-25 and earlier start with `initialize`:
@@ -189,6 +189,31 @@ A modern or dual-era server answers with `supportedVersions` and its
 capabilities
 ([Lifecycle §Protocol Version Negotiation](https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle#protocol-version-negotiation)).
 If both requests fail, the endpoint is not an MCP server.
+
+### The server rate-limited the audit
+
+**Symptom:** the score line says `THROTTLED`, followed by a warning:
+
+```text
+Audit finished. THROTTLED score: 5/5 from 1 of 133 checks — the server rate-limited the audit.
+⚠️  Throttled audit: the server kept answering HTTP 429, so 21 probes went unobserved and their checks were skipped. Audit again later or raise --throttle-wait.
+```
+
+**Cause:** an audit sends about 60 requests in a few seconds. When the
+server answers `429` (or `408`/`503` with a `Retry-After`), mcpscore waits
+as the server asks and retries, for up to 150 seconds in total. Whatever the
+server still refused after that was never observed, so its checks were
+skipped. The score covers only the rest, and the JSON report lists what was
+skipped under `throttled`.
+
+**Fix:** audit again when the server is not limiting requests, or give
+mcpscore longer to wait:
+
+```bash
+mcpscore https://your-server.example/mcp --throttle-wait 300
+```
+
+A throttled audit always fails `--fail-under`, as a partial audit does.
 
 ## The endpoint is not an MCP server
 

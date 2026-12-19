@@ -977,3 +977,34 @@ def test_fresh_auditor_report_before_any_audit():
     report = MCPAuditor().get_audit_report()
     assert report["score"] == 0
     assert report["readiness"]["counted_in_main"] is False
+
+
+class TestThrottledReport:
+    """The report says, at the top, what the server's throttling left unobserved."""
+
+    def test_counts_throttled_probes_and_listings_with_their_statuses(self) -> None:
+        from mcpscore.probes import ProbeOutcome, ProbeResult, throttled_result
+        from mcpscore.skills import SkillsEvidence
+
+        auditor = MCPAuditor()
+        auditor.audit_data.probes = {
+            "a": throttled_result("a", 429),
+            "b": throttled_result("b", 503),
+            "c": ProbeResult("c", ProbeOutcome.ERROR, {"exception": "TimeoutError"}),
+            "d": ProbeResult("d", ProbeOutcome.SUPPORTED, {"http_status": 429}),
+        }
+        auditor.audit_data.listing_errors = {
+            "tools": {"outcome": "rpc_error", "error_code": -32603, "http_status": 429},
+            "prompts": {"outcome": "timeout"},
+        }
+        auditor.audit_data.skills = SkillsEvidence(list_error={"outcome": "throttled", "http_status": 408})
+
+        assert auditor.throttled_report() == {"probes": 2, "listings": ["skills", "tools"], "statuses": [408, 429, 503]}
+        assert auditor.get_audit_report()["throttled"] == auditor.throttled_report()
+
+    def test_an_unthrottled_audit_reports_none(self) -> None:
+        from mcpscore.probes import ProbeOutcome, ProbeResult
+
+        auditor = MCPAuditor()
+        auditor.audit_data.probes = {"a": ProbeResult("a", ProbeOutcome.ERROR, {"http_status": 500})}
+        assert auditor.throttled_report() is None

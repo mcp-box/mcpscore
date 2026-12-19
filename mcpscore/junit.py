@@ -125,6 +125,11 @@ def _run_properties(report: dict, *, command: bool) -> list[tuple[str, str]]:
     pairs.append(("partial", bool(report.get("partial", False))))
     if report.get("partial_reason"):
         pairs.append(("partial_reason", scrub_urls(str(report["partial_reason"]))))
+    if report.get("throttled"):
+        throttled = report["throttled"]
+        pairs.append(("throttled_probes", throttled["probes"]))
+        pairs.append(("throttled_listings", ",".join(throttled["listings"])))
+        pairs.append(("throttled_statuses", ",".join(str(status) for status in throttled["statuses"])))
     readiness = report.get("readiness") or {}
     if readiness.get("assessed"):
         pairs.extend(

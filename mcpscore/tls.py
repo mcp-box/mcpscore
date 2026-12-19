@@ -55,6 +55,8 @@ from typing import TYPE_CHECKING, Any
 import httpx2
 from httpx2._utils import get_environment_proxies  # the helper httpx2 itself maps env proxies with
 
+from .pacing import paced_send
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -230,6 +232,29 @@ def _environment_proxy_mounts(
     return mounts
 
 
+class _PacedAsyncClient(httpx2.AsyncClient):
+    """An ``AsyncClient`` whose requests wait out a server's rate limit when the audit paces them."""
+
+    async def send(
+        self,
+        request: httpx2.Request,
+        *,
+        stream: bool = False,
+        auth: Any = httpx2.USE_CLIENT_DEFAULT,
+        follow_redirects: Any = httpx2.USE_CLIENT_DEFAULT,
+    ) -> httpx2.Response:
+        """Send *request*, retrying a throttled answer through the current pacer."""
+        parent_send = super().send
+
+        async def once() -> httpx2.Response:
+            return await parent_send(request, stream=stream, auth=auth, follow_redirects=follow_redirects)
+
+        async def close(response: httpx2.Response) -> None:
+            await response.aclose()
+
+        return await paced_send(once, close)
+
+
 def async_client(**kwargs: Any) -> httpx2.AsyncClient:
     """Build an ``httpx2.AsyncClient`` with a safe TLS context, proxies included.
 
@@ -277,7 +302,7 @@ def async_client(**kwargs: Any) -> httpx2.AsyncClient:
                     **_environment_proxy_mounts(context, proxy_hop_context, kwargs),
                     **(kwargs.get("mounts") or {}),
                 }
-    return httpx2.AsyncClient(**kwargs)
+    return _PacedAsyncClient(**kwargs)
 
 
 def _proxy_with_own_context(proxy: Any, make_context: Callable[[], ssl.SSLContext]) -> httpx2.Proxy:

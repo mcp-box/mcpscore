@@ -398,7 +398,7 @@ class TestHandshakeVerificationIsSerialized:
 
 def _capture_client(monkeypatch: pytest.MonkeyPatch) -> dict:
     seen: dict = {}
-    monkeypatch.setattr(httpx2, "AsyncClient", lambda **kw: seen.update(kw) or "client")
+    monkeypatch.setattr(tls, "_PacedAsyncClient", lambda **kw: seen.update(kw) or "client")
     return seen
 
 
@@ -418,7 +418,7 @@ class TestAsyncClientFactory:
     def test_each_client_gets_its_own_context(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "platform", "linux")
         seen: list[dict] = []
-        monkeypatch.setattr(httpx2, "AsyncClient", lambda **kw: seen.append(kw) or "client")
+        monkeypatch.setattr(tls, "_PacedAsyncClient", lambda **kw: seen.append(kw) or "client")
 
         tls.async_client()
         tls.async_client()

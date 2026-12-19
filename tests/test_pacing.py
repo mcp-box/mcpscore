@@ -1,0 +1,277 @@
+"""Pacing waits out a server's rate limit within one budget per audit, and probes reach the same verdicts."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from email.utils import format_datetime
+
+import httpx2
+import pytest
+
+from mcpscore import pacing
+from mcpscore.pacing import (
+    DEFAULT_MAX_WAIT_S,
+    MAX_ATTEMPTS,
+    ThrottlePacer,
+    paced_send,
+    paced_timeout,
+    paced_wait_budget,
+    wait_hint,
+)
+from mcpscore.probes import ProbeOutcome, run_all_probes
+from mcpscore.tls import async_client
+
+from .test_probes import URL, _modern_server_handler
+
+NOW_WALL = 1_766_000_000.0
+
+
+class FakeClock:
+    """A monotonic and wall clock that only the pacer's sleep moves."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def wall(self) -> float:
+        return NOW_WALL + self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def _pacer(clock: FakeClock, max_wait_s: float = DEFAULT_MAX_WAIT_S) -> ThrottlePacer:
+    return ThrottlePacer(max_wait_s, clock=clock.monotonic, wall_clock=clock.wall, sleep=clock.sleep)
+
+
+def _response(status: int, **headers: str) -> httpx2.Response:
+    return httpx2.Response(status, headers=headers)
+
+
+@pytest.fixture
+def use_pacer():
+    """Install a pacer for the test's own task context, as the CLI does for an audit."""
+
+    def install(pacer: ThrottlePacer) -> ThrottlePacer:
+        pacing._current_pacer.set(pacer)
+        return pacer
+
+    return install
+
+
+class TestWaitHint:
+    @pytest.mark.parametrize(
+        ("headers", "expected"),
+        [
+            ({"Retry-After": "7"}, 7.0),
+            ({"Retry-After": format_datetime(datetime.fromtimestamp(NOW_WALL + 12, UTC), usegmt=True)}, 12.0),
+            ({"RateLimit-Reset": "30"}, 30.0),
+            ({"ratelimit-reset": str(int(NOW_WALL) + 42)}, 42.0),
+            ({"X-RateLimit-Reset": str(int(NOW_WALL) + 5)}, 5.0),
+            ({"RateLimit": '"default";r=0;t=9'}, 9.0),
+            ({"RateLimit": "limit=30, remaining=0, reset=15"}, 15.0),
+            ({"Retry-After": "3", "RateLimit-Reset": "60"}, 3.0),
+            ({"ratelimit-reset": str(int(NOW_WALL) - 5)}, 0.0),
+        ],
+        ids=[
+            "retry-after-seconds",
+            "retry-after-date",
+            "reset-delta",
+            "reset-unix-time",
+            "x-reset-unix-time",
+            "structured-t",
+            "structured-reset",
+            "retry-after-first",
+            "reset-in-the-past",
+        ],
+    )
+    def test_reads_the_wait_the_server_names(self, headers: dict[str, str], expected: float) -> None:
+        assert wait_hint(_response(429, **headers), NOW_WALL) == pytest.approx(expected)
+
+    @pytest.mark.parametrize("headers", [{}, {"Retry-After": "soon"}, {"RateLimit": "limit=30"}])
+    def test_no_usable_hint_is_none(self, headers: dict[str, str]) -> None:
+        assert wait_hint(_response(429, **headers), NOW_WALL) is None
+
+
+class TestSchedule:
+    def test_a_429_without_a_hint_backs_off_and_doubles(self) -> None:
+        clock = FakeClock()
+        pacer = _pacer(clock)
+        assert pacer.schedule(_response(429), attempt=1)
+        assert pacer.waited_s == 2.0
+        clock.now = 2.0
+        assert pacer.schedule(_response(429), attempt=2)
+        assert pacer.waited_s == 6.0
+
+    @pytest.mark.parametrize("status", [408, 503])
+    def test_408_and_503_are_retried_only_with_a_hint(self, status: int) -> None:
+        pacer = _pacer(FakeClock())
+        assert not pacer.schedule(_response(status), attempt=1)
+        assert pacer.schedule(_response(status, **{"Retry-After": "1"}), attempt=1)
+
+    @pytest.mark.parametrize("status", [200, 401, 500])
+    def test_other_statuses_are_never_retried(self, status: int) -> None:
+        assert not _pacer(FakeClock()).schedule(_response(status, **{"Retry-After": "1"}), attempt=1)
+
+    def test_one_shared_pause_is_counted_once(self) -> None:
+        pacer = _pacer(FakeClock())
+        for _ in range(20):
+            assert pacer.schedule(_response(429, **{"Retry-After": "30"}), attempt=1)
+        assert pacer.waited_s == 30.0
+
+    def test_the_budget_ends_retrying_for_the_rest_of_the_audit(self) -> None:
+        clock = FakeClock()
+        pacer = _pacer(clock, max_wait_s=50)
+        assert pacer.schedule(_response(429, **{"Retry-After": "40"}), attempt=1)
+        clock.now = 40.0
+        assert not pacer.schedule(_response(429, **{"Retry-After": "40"}), attempt=1)
+        assert not pacer.schedule(_response(429, **{"Retry-After": "1"}), attempt=1)
+
+    def test_a_zero_budget_never_retries(self) -> None:
+        assert not _pacer(FakeClock(), max_wait_s=0).schedule(_response(429, **{"Retry-After": "1"}), attempt=1)
+
+    def test_attempts_are_bounded(self) -> None:
+        pacer = _pacer(FakeClock())
+        assert not pacer.schedule(_response(429, **{"Retry-After": "0"}), attempt=MAX_ATTEMPTS)
+
+
+class TestPacedSend:
+    async def test_without_a_pacer_the_answer_is_returned_as_is(self) -> None:
+        calls = []
+
+        async def send() -> httpx2.Response:
+            calls.append(1)
+            return _response(429, **{"Retry-After": "1"})
+
+        response = await paced_send(send, _close)
+        assert response.status_code == 429
+        assert calls == [1]
+        assert paced_wait_budget() == 0.0
+
+    async def test_a_throttled_request_is_retried_after_the_wait(self, use_pacer) -> None:
+        clock = FakeClock()
+        use_pacer(_pacer(clock))
+        answers = [_response(429, **{"Retry-After": "5"}), _response(200)]
+        closed: list[int] = []
+
+        async def send() -> httpx2.Response:
+            return answers.pop(0)
+
+        async def close(response: httpx2.Response) -> None:
+            closed.append(response.status_code)
+
+        response = await paced_send(send, close)
+        assert response.status_code == 200
+        assert closed == [429]
+        assert clock.sleeps == [5.0]
+
+    async def test_requests_wait_behind_the_shared_pause(self, use_pacer) -> None:
+        clock = FakeClock()
+        pacer = use_pacer(_pacer(clock))
+        pacer.schedule(_response(429, **{"Retry-After": "8"}), attempt=1)
+
+        async def send() -> httpx2.Response:
+            return _response(200)
+
+        await paced_send(send, _close)
+        assert clock.sleeps == [8.0]
+
+
+async def _close(response: httpx2.Response) -> None:
+    await response.aclose()
+
+
+async def test_a_paced_wait_does_not_count_against_the_deadline(use_pacer) -> None:
+    pacer = use_pacer(ThrottlePacer(DEFAULT_MAX_WAIT_S))
+    pacer.schedule(_response(429, **{"Retry-After": "1"}), attempt=1)
+
+    async with paced_timeout(0.5):
+        await pacer.wait_turn()
+
+
+async def test_a_deadline_without_a_limit_stays_without_one(use_pacer) -> None:
+    pacer = use_pacer(_pacer(FakeClock()))
+    pacer.schedule(_response(429, **{"Retry-After": "5"}), attempt=1)
+
+    async with paced_timeout(None) as deadline:
+        await pacer.wait_turn()
+    assert deadline.when() is None
+
+
+async def test_starting_pacing_sets_the_budget_for_this_task() -> None:
+    pacer = pacing.start_throttle_pacing(30)
+    assert pacing._current_pacer.get() is pacer
+    assert paced_wait_budget() == 30
+
+
+async def test_an_unpaced_wait_still_times_out() -> None:
+    with pytest.raises(TimeoutError):
+        async with paced_timeout(0.05):
+            await asyncio.sleep(1)
+
+
+class RateLimitedServer:
+    """A server allowing ``limit`` requests per ``window_s`` window, answering 429 with an absolute reset time."""
+
+    def __init__(self, clock: FakeClock, limit: int, window_s: float = 60.0) -> None:
+        super().__init__()
+        self.clock = clock
+        self.limit = limit
+        self.window_s = window_s
+        self.window_start = 0.0
+        self.used = 0
+        self.throttled = 0
+
+    def handler(self, request: httpx2.Request) -> httpx2.Response:
+        if self.clock.now >= self.window_start + self.window_s:
+            self.window_start = self.clock.now - (self.clock.now % self.window_s)
+            self.used = 0
+        if self.used >= self.limit:
+            self.throttled += 1
+            reset = int(NOW_WALL + self.window_start + self.window_s)
+            return httpx2.Response(
+                429,
+                headers={"ratelimit-limit": str(self.limit), "ratelimit-reset": str(reset)},
+                json={"code": 429, "error": True, "message": "Rate limit exceeded"},
+            )
+        self.used += 1
+        return _modern_server_handler(request)
+
+
+async def _probe_with(handler, pacer: ThrottlePacer | None = None) -> dict[str, ProbeOutcome]:
+    token = pacing._current_pacer.set(pacer)
+    try:
+        transport = httpx2.MockTransport(handler)
+        async with async_client(transport=transport) as client, async_client(transport=transport) as fresh:
+            results = await run_all_probes(URL, client=client, fresh_client=fresh)
+    finally:
+        pacing._current_pacer.reset(token)
+    return {probe_id: result.outcome for probe_id, result in results.items()}
+
+
+async def test_a_rate_limited_server_gets_the_same_verdicts_as_an_unlimited_one() -> None:
+    unlimited = await _probe_with(_modern_server_handler)
+    clock = FakeClock()
+    server = RateLimitedServer(clock, limit=30)
+
+    paced = await _probe_with(server.handler, _pacer(clock))
+
+    assert server.throttled > 0
+    assert paced == unlimited
+    assert clock.now <= DEFAULT_MAX_WAIT_S
+
+
+async def test_without_pacing_the_same_server_leaves_probes_unjudged() -> None:
+    clock = FakeClock()
+    server = RateLimitedServer(clock, limit=5)
+
+    outcomes = await _probe_with(server.handler, _pacer(clock, max_wait_s=0))
+
+    assert ProbeOutcome.ERROR in outcomes.values()
+    assert clock.sleeps == []

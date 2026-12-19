@@ -164,6 +164,8 @@ def build_sarif(report: dict, *, command: bool = False) -> dict:
     }
     if report.get("partial_reason"):
         run_properties["partial_reason"] = scrub_urls(str(report["partial_reason"]))
+    if report.get("throttled"):
+        run_properties["throttled"] = report["throttled"]
     if package is not None:
         # The registry supplies repository_url and error text; scrub them like any URL.
         run_properties["package"] = {k: scrub_urls(v) if isinstance(v, str) else v for k, v in package.items()}

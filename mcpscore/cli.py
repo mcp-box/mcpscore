@@ -19,6 +19,7 @@ from mcpscore.config import ConfigError, RuleConfig
 from mcpscore.credential_challenge import challenge_summary, has_credential, redact_tree
 from mcpscore.enums import ConnectionErrorReason
 from mcpscore.junit import build_junit, junit_text
+from mcpscore.pacing import DEFAULT_MAX_WAIT_S, start_throttle_pacing
 from mcpscore.packages import InvalidCoordinateError, PackageCoordinate
 from mcpscore.probes import PROBE_UNAUTHENTICATED, credential_refused, observed_auth_status
 from mcpscore.report_evidence import evidence_preview
@@ -86,6 +87,17 @@ def _percentage_argument(raw: str) -> int:
         raise argparse.ArgumentTypeError(f"invalid integer percentage: {raw!r}") from e
     if not 0 <= value <= 100:
         raise argparse.ArgumentTypeError(f"{value} is not a percentage (expected 0-100)")
+    return value
+
+
+def _seconds_argument(raw: str) -> float:
+    """Argparse type for --throttle-wait: a number of seconds, 0 or more."""
+    try:
+        value = float(raw)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"invalid number of seconds: {raw!r}") from e
+    if not 0 <= value < float("inf"):
+        raise argparse.ArgumentTypeError(f"{raw} is not a number of seconds (expected 0 or more)")
     return value
 
 
@@ -230,6 +242,17 @@ def build_parser() -> argparse.ArgumentParser:
             "It turns rules off, changes their severity, and can fail the run (exit 3) with [gate] fail_on. "
             "Default: the nearest one up to the repository root. "
             "It changes this run's score only; mcpscore.dev and the badge never apply it."
+        ),
+    )
+    gates.add_argument(
+        "--throttle-wait",
+        metavar="SECONDS",
+        type=_seconds_argument,
+        default=DEFAULT_MAX_WAIT_S,
+        help=(
+            "When the server rate-limits the audit (HTTP 429, or 408/503 with a wait it names), wait as it asks "
+            f"and retry, up to SECONDS in total (default: {DEFAULT_MAX_WAIT_S:.0f}). 0 turns waiting off. Checks "
+            "the server kept refusing are skipped, and the report says so under `throttled`."
         ),
     )
     gates.add_argument(
@@ -471,6 +494,7 @@ MCPSCORE_ONLY_OPTIONS = frozenset(
         "--fail-under",
         "--fail-under-readiness",
         "--fail-on",
+        "--throttle-wait",
         "--smoke",
         "--call-all",
         "--sarif",
@@ -647,6 +671,12 @@ def fail_under_exit_code(args: argparse.Namespace, report: dict, auditor: MCPAud
                 "observable surface and cannot demonstrate the threshold; pass a credential to audit "
                 "behind the gate (or drop --fail-under for partial audits)"
             )
+        elif report.get("throttled"):
+            failures.append(
+                f"--fail-under {args.fail_under}: the server rate-limited this audit and some checks were never "
+                "observed, so its score cannot demonstrate the threshold; audit again when the server is not "
+                "limiting requests, or raise --throttle-wait"
+            )
         else:
             pct = score_percentage(report["score"], report["max_score"])
             if pct < args.fail_under:
@@ -673,7 +703,9 @@ def fail_under_exit_code(args: argparse.Namespace, report: dict, auditor: MCPAud
             failed = [res.rule_id for res in auditor.failed_at_or_above(fail_on)]
         else:
             failed = failed_rule_ids(report, fail_on)
-        failures.extend(severity_gate(f"--fail-on {fail_on.name.lower()}", fail_on.name, failed, report["partial"]))
+        failures.extend(
+            severity_gate(f"--fail-on {fail_on.name.lower()}", fail_on.name, failed, incomplete_audit(report))
+        )
 
     gate: dict[str, Any] | None = (report.get("config") or {}).get("gate")
     configured = auditor.config.fail_on if auditor is not None and auditor.config is not None else None
@@ -681,23 +713,30 @@ def fail_under_exit_code(args: argparse.Namespace, report: dict, auditor: MCPAud
         gate = {"fail_on": configured.name, "failed": auditor.config_gate_failures()}
     if gate:
         label = f'[gate] fail_on = "{gate["fail_on"].lower()}"'
-        failures.extend(severity_gate(label, gate["fail_on"], gate["failed"], report["partial"]))
+        failures.extend(severity_gate(label, gate["fail_on"], gate["failed"], incomplete_audit(report)))
 
     for failure in failures:
         logger.error("Gate failed — %s", failure)
     return 3 if failures else 0
 
 
-def severity_gate(label: str, threshold: str, failed: list[str], partial: bool) -> list[str]:
+def incomplete_audit(report: dict) -> str | None:
+    """Name what kept checks from running in this audit (``"partial"`` or ``"throttled"``), or None for a full one."""
+    if report["partial"]:
+        return "partial"
+    return "throttled" if report.get("throttled") else None
+
+
+def severity_gate(label: str, threshold: str, failed: list[str], incomplete: str | None) -> list[str]:
     """Return the failure line of a severity gate (``--fail-on``, ``[gate] fail_on``), or none when it passed.
 
-    A partial audit is judged on the checks that ran: a failure says so, and a pass logs a warning.
+    A partial or throttled audit is judged on the checks that ran: a failure says so, and a pass logs a warning.
     """
     if not failed:
-        if partial:
-            logger.warning("%s passed on a partial audit: only the checks that ran were judged", label)
+        if incomplete:
+            logger.warning("%s passed on a %s audit: only the checks that ran were judged", label, incomplete)
         return []
-    judged = " (partial audit: only the checks that ran were judged)" if partial else ""
+    judged = f" ({incomplete} audit: only the checks that ran were judged)" if incomplete else ""
     plural = "s" if len(failed) != 1 else ""
     return [f"{label}: {len(failed)} failed rule{plural} at or above {threshold}: {', '.join(failed)}{judged}"]
 
@@ -957,11 +996,25 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             considered,
             config_qualifier(report),
         )
+    elif report.get("throttled"):
+        scored = report["summary"]["total"]
+        considered = scored + report["summary"]["skipped"]
+        log_blocking_failures(auditor.blocking_failures())
+        logger.info(
+            "Audit finished. THROTTLED score: %s/%s from %s of %s checks — the server rate-limited the audit.%s",
+            report["score"],
+            report["max_score"],
+            scored,
+            considered,
+            config_qualifier(report),
+        )
     else:
         log_blocking_failures(auditor.blocking_failures())
         logger.info(
             "Audit finished. Final score: %s/%s%s", report["score"], report["max_score"], config_qualifier(report)
         )
+    if report.get("throttled"):
+        log_throttled(report["throttled"])
     logger.info(
         "Spec: %s negotiated (latest: %s) · era: %s",
         spec["negotiated_version"] or "unknown",
@@ -1509,6 +1562,8 @@ async def async_main() -> None:
     network_fixture: NetworkFixture | None = None
     allowed_origin_given = _uses_allowed_origin(target)
 
+    # Set for this task's context, so every request of the audit, and the tasks it starts, shares one pacer.
+    start_throttle_pacing(getattr(args, "throttle_wait", DEFAULT_MAX_WAIT_S))
     # Everything below runs inside one try/finally: failed detection attempts
     # can leave resources on the client's exit stack, so every path out —
     # early returns, sys.exit(2), audit errors — must reach cleanup().
@@ -1602,6 +1657,21 @@ async def async_main() -> None:
         finish_server_audit(args, auditor, target_display, transport, smoke=smoke)
     finally:
         await cleanup_server(client, fixture, network_fixture)
+
+
+def log_throttled(throttled: dict) -> None:
+    """Say what the server's throttling left unobserved."""
+    unobserved = (
+        [f"{throttled['probes']} probe{'s' if throttled['probes'] != 1 else ''}"] if throttled["probes"] else []
+    )
+    unobserved += [f"the {name} listing" for name in throttled["listings"]]
+    statuses = ", ".join(f"HTTP {status}" for status in throttled["statuses"])
+    logger.warning(
+        "⚠️  Throttled audit: the server kept answering %s, so %s went unobserved and their checks were skipped. "
+        "Audit again later or raise --throttle-wait.",
+        statuses,
+        " and ".join(unobserved),
+    )
 
 
 def configure_logging(*, verbose: bool = False) -> None:

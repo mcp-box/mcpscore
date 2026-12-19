@@ -7,7 +7,7 @@ import socket
 import httpx2
 import pytest
 
-from mcpscore import probes
+from mcpscore import probes, tls
 from mcpscore.enums import MCPTransportType
 from mcpscore.probes import (
     ERROR_HEADER_MISMATCH,
@@ -2191,13 +2191,13 @@ class TestAnonymousProbes:
             return httpx2.Response(401, headers={"WWW-Authenticate": "Bearer"}, json={})
 
         transport = httpx2.MockTransport(handler)
-        real_async_client = httpx2.AsyncClient
+        real_async_client = tls._PacedAsyncClient
 
         def patched_client(**kwargs):
             kwargs.setdefault("transport", transport)
             return real_async_client(**kwargs)
 
-        monkeypatch.setattr(httpx2, "AsyncClient", patched_client)
+        monkeypatch.setattr(tls, "_PacedAsyncClient", patched_client)
 
         await run_all_probes(URL, headers={"X-Api-Key": "sekret", "Authorization": "Bearer tok"})
 

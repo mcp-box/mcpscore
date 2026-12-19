@@ -49,6 +49,7 @@ from .apps import UI_EXTENSION, UI_EXTENSION_SETTINGS
 from .credential_challenge import challenge_summary, is_credential_challenge, redact_values
 from .diagnostics import validation_diagnostics
 from .enums import ConnectionErrorReason, MCPTransportType
+from .pacing import paced_wait_budget
 from .probes import (
     CLIENT_NAME,
     ERROR_INVALID_PARAMS,
@@ -1663,7 +1664,7 @@ class MCPClient:
         cursor: str | None = None
         self.incomplete_listings.discard(listing_name)
         self.listing_errors.pop(listing_name, None)
-        deadline = time.monotonic() + LISTING_TIMEOUT_S
+        deadline = time.monotonic() + LISTING_TIMEOUT_S + paced_wait_budget()
 
         for page_number in range(MAX_LISTING_PAGES):
             # Clamp each page to whatever budget is left; at zero, wait_for

@@ -53,6 +53,7 @@ from .rules.base import (
 from .rules.packaging import PACKAGING_GROUP
 from .skills import SkillsEvidence, collect_skills, declared_settings, skills_report, stateless_first_page
 from .spec import DRAFT, LATEST, Era, is_version_identifier
+from .throttling import THROTTLED_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -1210,6 +1211,9 @@ class MCPAuditor:
             # Listings whose pagination failed part-way (error, cursor loop, or
             # page bound): their items were judged, but completeness-dependent
             # rules were skipped as insufficient-data.
+            # Probes and listings left unobserved because the server kept throttling
+            # (408/429/503); None when nothing was. The score covers what was observed.
+            "throttled": self.throttled_report(),
             "incomplete_listings": sorted(self.audit_data.incomplete_listings),
             "listing_errors": deepcopy(self.audit_data.listing_errors),
             # Keep this deliberately narrower than the SDK's Implementation
@@ -1295,6 +1299,28 @@ class MCPAuditor:
                 "Metadata); MCP Enterprise-Managed Authorization 2026-07-28 §6 (Discovery)"
             ),
         }
+
+    def throttled_report(self) -> dict | None:
+        """Count the probes and listings that throttling left unobserved, and their statuses; None if none were."""
+        statuses: set[int] = set()
+        probes = 0
+        for result in (self.audit_data.probes or {}).values():
+            status = result.details.get("http_status")
+            if result.outcome is ProbeOutcome.ERROR and status in THROTTLED_STATUSES:
+                probes += 1
+                statuses.add(status)
+        listings: list[str] = []
+        for name, error in self.audit_data.listing_errors.items():
+            if error.get("http_status") in THROTTLED_STATUSES:
+                listings.append(name)
+                statuses.add(error["http_status"])
+        skills_error = self.audit_data.skills.list_error if self.audit_data.skills is not None else None
+        if skills_error is not None and skills_error.get("outcome") == "throttled":
+            listings.append("skills")
+            statuses.add(skills_error["http_status"])
+        if not probes and not listings:
+            return None
+        return {"probes": probes, "listings": sorted(listings), "statuses": sorted(statuses)}
 
     def _credential_challenge_report(self) -> dict | None:
         """Report a credential refusal sent as a JSON-RPC error instead of HTTP 401/403, without scoring it.
