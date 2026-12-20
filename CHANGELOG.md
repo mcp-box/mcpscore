@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- When a server rate-limits the audit (HTTP 429, or 408/503 with a wait it
+  names in `Retry-After` or `RateLimit-Reset`), mcpscore waits as asked and
+  retries, up to 150 seconds per audit. All requests wait behind one shared
+  pause. `--throttle-wait SECONDS` changes the limit; `0` turns waiting off.
+  A `--smoke` tool call is never sent twice.
+- A `throttled` field in the JSON report, SARIF and JUnit says what the
+  server's rate limiting still left unobserved (probes, listings, skills and
+  MCP Apps calls, requests cut off while retrying, and the statuses). The CLI prints a `THROTTLED` score line and a warning, and
+  `--fail-under` refuses the score, as it does for a partial audit.
+  Previously such an audit could read as a full score, such as 5/5 from one
+  check.
+
 ### Changed
 
 - The MCP Python SDK is upgraded to `mcp` 2.4.0 (from 2.3.0). Scores are

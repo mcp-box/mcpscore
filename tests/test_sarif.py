@@ -117,6 +117,12 @@ class TestEnvelope:
         assert driver["version"] == "1.14.0"
         assert driver["informationUri"] == DOCS_URL
 
+    def test_run_properties_say_what_throttling_left_unobserved(self, validator: Draft7Validator) -> None:
+        throttled = {"probes": 21, "listings": ["tools"], "statuses": [429]}
+        sarif = build_sarif(_report(throttled=throttled))
+        assert _run(sarif)["properties"]["throttled"] == throttled
+        assert list(validator.iter_errors(sarif)) == []
+
     def test_run_properties_carry_the_score_and_audit_mode(self) -> None:
         props = _run(build_sarif(_report(partial=True, partial_reason="auth-gated", authenticated=True)))["properties"]
         assert props == {

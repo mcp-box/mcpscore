@@ -44,6 +44,7 @@ nothing constructs ``httpx2.AsyncClient`` directly.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -54,6 +55,9 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2
 from httpx2._utils import get_environment_proxies  # the helper httpx2 itself maps env proxies with
+
+from .pacing import mark_retry, paced_send
+from .throttling import THROTTLED_STATUSES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -230,6 +234,69 @@ def _environment_proxy_mounts(
     return mounts
 
 
+class _PacedAsyncClient(httpx2.AsyncClient):
+    """An ``AsyncClient`` whose requests wait out a server's rate limit when the audit paces them."""
+
+    async def send(
+        self,
+        request: httpx2.Request,
+        *,
+        stream: bool = False,
+        auth: Any = httpx2.USE_CLIENT_DEFAULT,
+        follow_redirects: Any = httpx2.USE_CLIENT_DEFAULT,
+    ) -> httpx2.Response:
+        """Send *request*, retrying a throttled answer through the current pacer.
+
+        Every attempt is streamed, so a throttled answer is judged on its status before any of its body is read.
+        """
+        parent_send = super().send
+        sent = False
+
+        async def once() -> httpx2.Response:
+            nonlocal sent
+            if sent:
+                mark_retry(request)
+            sent = True
+            return await parent_send(request, stream=True, auth=auth, follow_redirects=follow_redirects)
+
+        async def close(response: httpx2.Response) -> None:
+            await response.aclose()
+
+        response = await paced_send(once, close, retry=not _calls_a_tool(request))
+        if response.status_code not in THROTTLED_STATUSES:
+            if not stream:
+                try:
+                    await response.aread()
+                except BaseException:
+                    await response.aclose()
+                    raise
+            return response
+        # A throttled answer reports its status alone; reading a stalled body would hold the call past its deadline.
+        await response.aclose()
+        headers = [(name, value) for name, value in response.headers.multi_items() if name not in _BODY_HEADERS]
+        return httpx2.Response(response.status_code, headers=headers, request=request)
+
+
+_BODY_HEADERS = frozenset({"content-type", "content-length", "content-encoding", "transfer-encoding"})
+
+
+def _calls_a_tool(request: httpx2.Request) -> bool:
+    """Say whether *request* may carry a JSON-RPC ``tools/call``, which may have run before a throttled answer.
+
+    A POST whose body was not read, such as a redirected one, is assumed to.
+    """
+    if request.method != "POST":
+        return False
+    try:
+        body = json.loads(request.content)
+    except httpx2.RequestNotRead:
+        return True
+    except ValueError:
+        return False
+    messages = body if isinstance(body, list) else [body]
+    return any(isinstance(message, dict) and message.get("method") == "tools/call" for message in messages)
+
+
 def async_client(**kwargs: Any) -> httpx2.AsyncClient:
     """Build an ``httpx2.AsyncClient`` with a safe TLS context, proxies included.
 
@@ -277,7 +344,7 @@ def async_client(**kwargs: Any) -> httpx2.AsyncClient:
                     **_environment_proxy_mounts(context, proxy_hop_context, kwargs),
                     **(kwargs.get("mounts") or {}),
                 }
-    return httpx2.AsyncClient(**kwargs)
+    return _PacedAsyncClient(**kwargs)
 
 
 def _proxy_with_own_context(proxy: Any, make_context: Callable[[], ssl.SSLContext]) -> httpx2.Proxy:

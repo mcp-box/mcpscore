@@ -977,3 +977,148 @@ def test_fresh_auditor_report_before_any_audit():
     report = MCPAuditor().get_audit_report()
     assert report["score"] == 0
     assert report["readiness"]["counted_in_main"] is False
+
+
+class TestThrottledReport:
+    """The report says, at the top, what the server's throttling left unobserved."""
+
+    async def test_an_audit_keeps_its_interruptions_after_its_task_returns(self) -> None:
+        import asyncio
+
+        from mcpscore import pacing
+
+        auditor = MCPAuditor()
+        auditor.rules = []
+
+        async def probes_cut_off_mid_retry() -> None:
+            pacer = pacing._current_pacer.get()
+            assert pacer is not None
+            pacer.note_interrupted(429)
+
+        async def paced_audit() -> None:
+            pacing.start_throttle_pacing()
+            await auditor.audit(DummyClient(None))
+
+        with patch.object(auditor, "_collect_probes", probes_cut_off_mid_retry):
+            await asyncio.create_task(paced_audit())
+
+        assert pacing._current_pacer.get() is None
+        report = auditor.throttled_report()
+        assert report is not None
+        assert report["interrupted"] == 1
+
+    def test_counts_requests_cut_off_while_retrying(self) -> None:
+        auditor = MCPAuditor()
+        assert auditor.throttled_report() is None
+
+        auditor.throttle_interruptions = [429, 503]
+
+        assert auditor.throttled_report() == {
+            "probes": 0,
+            "listings": [],
+            "calls": 0,
+            "interrupted": 2,
+            "statuses": [429, 503],
+        }
+
+    def test_counts_throttled_probes_and_listings_with_their_statuses(self) -> None:
+        from mcpscore.probes import ProbeOutcome, ProbeResult, throttled_result
+        from mcpscore.skills import SkillsEvidence
+
+        auditor = MCPAuditor()
+        auditor.audit_data.probes = {
+            "a": throttled_result("a", 429),
+            "b": throttled_result("b", 503),
+            "c": ProbeResult("c", ProbeOutcome.ERROR, {"exception": "TimeoutError"}),
+            "d": ProbeResult("d", ProbeOutcome.SUPPORTED, {"http_status": 429}),
+        }
+        auditor.audit_data.listing_errors = {
+            "tools": {"outcome": "rpc_error", "error_code": -32603, "http_status": 429},
+            "prompts": {"outcome": "timeout"},
+        }
+        auditor.audit_data.skills = SkillsEvidence(list_error={"outcome": "throttled", "http_status": 408})
+
+        assert auditor.throttled_report() == {
+            "probes": 2,
+            "listings": ["skills", "tools"],
+            "calls": 0,
+            "interrupted": 0,
+            "statuses": [408, 429, 503],
+        }
+        assert auditor.get_audit_report()["throttled"] == auditor.throttled_report()
+
+    @pytest.mark.parametrize(
+        "evidence",
+        [
+            {"list_page_error": {"outcome": "throttled", "http_status": 429}},
+            {"stateless_list": {"error": {"outcome": "throttled", "http_status": 429}}},
+            {
+                "list_error": {"outcome": "throttled", "http_status": 429},
+                "stateless_list": {"error": {"outcome": "throttled", "http_status": 429}},
+            },
+        ],
+        ids=["later-page", "stateless-first-page", "both-recorded"],
+    )
+    def test_a_throttled_skills_listing_is_counted_once_wherever_it_was_recorded(self, evidence) -> None:
+        from mcpscore.skills import SkillsEvidence
+
+        auditor = MCPAuditor()
+        auditor.audit_data.skills = SkillsEvidence(**evidence)
+
+        assert auditor.throttled_report() == {
+            "probes": 0,
+            "listings": ["skills"],
+            "calls": 0,
+            "interrupted": 0,
+            "statuses": [429],
+        }
+
+    def test_counts_throttled_skills_and_apps_calls(self) -> None:
+        from mcpscore.apps import AppsEvidence, UiRead
+        from mcpscore.skills import DirectoryRead, SkillFile, SkillGet, SkillsEvidence
+
+        throttled = {"outcome": "throttled", "http_status": 429}
+        auditor = MCPAuditor()
+        auditor.audit_data.skills = SkillsEvidence(
+            entries=[],
+            gets=[SkillGet("skill://a", error=throttled), SkillGet("skill://b", error={"outcome": "rpc_error"})],
+            directory_reads=[
+                DirectoryRead("skill://a/", "skill_root", error={"outcome": "throttled", "http_status": 503})
+            ],
+            files={"skill://a/SKILL.md": SkillFile("skill://a/SKILL.md", error="throttled", http_status=429)},
+        )
+        auditor.audit_data.apps = AppsEvidence(reads={"ui://x": UiRead("ui://x", error=throttled)})
+
+        assert auditor.throttled_report() == {
+            "probes": 0,
+            "listings": [],
+            "calls": 4,
+            "interrupted": 0,
+            "statuses": [429, 503],
+        }
+
+    def test_counts_the_unknown_skill_get_and_later_directory_pages(self) -> None:
+        from mcpscore.skills import DirectoryRead, SkillGet, SkillsEvidence
+
+        throttled = {"outcome": "throttled", "http_status": 429}
+        auditor = MCPAuditor()
+        auditor.audit_data.skills = SkillsEvidence(
+            entries=[],
+            unknown_get=SkillGet("skill://nope", error=throttled),
+            directory_reads=[DirectoryRead("skill://a/", "skill_root", resources=[], page_error=throttled)],
+        )
+
+        assert auditor.throttled_report() == {
+            "probes": 0,
+            "listings": [],
+            "calls": 2,
+            "interrupted": 0,
+            "statuses": [429],
+        }
+
+    def test_an_unthrottled_audit_reports_none(self) -> None:
+        from mcpscore.probes import ProbeOutcome, ProbeResult
+
+        auditor = MCPAuditor()
+        auditor.audit_data.probes = {"a": ProbeResult("a", ProbeOutcome.ERROR, {"http_status": 500})}
+        assert auditor.throttled_report() is None

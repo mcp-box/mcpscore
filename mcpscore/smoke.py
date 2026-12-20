@@ -42,6 +42,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import INTERNAL_ERROR as ERROR_INTERNAL, CallToolResult
 
 from .diagnostics import quoted_preview
+from .pacing import plus_running_pause
 from .probes import ERROR_INVALID_PARAMS
 from .sdk_errors import CONNECTION_CLOSED_REASON, is_sdk_timeout, is_unanswered, unanswered_reason
 
@@ -443,7 +444,7 @@ async def _check_structured_content(session: ClientSession, tool: Tool, skip_rea
         call_result = await session.call_tool(
             tool.name,
             synthesize_arguments(tool.input_schema),
-            read_timeout_seconds=SMOKE_CALL_TIMEOUT_S,
+            read_timeout_seconds=plus_running_pause(SMOKE_CALL_TIMEOUT_S),
             allow_input_required=True,
             allow_claimed=True,
         )
@@ -509,7 +510,7 @@ async def _check_invalid_arguments(session: ClientSession, tool: Tool, skip_reas
         call_result = await session.call_tool(
             tool.name,
             invalid_arguments,
-            read_timeout_seconds=SMOKE_CALL_TIMEOUT_S,
+            read_timeout_seconds=plus_running_pause(SMOKE_CALL_TIMEOUT_S),
             allow_input_required=True,
             allow_claimed=True,
         )
@@ -587,7 +588,7 @@ async def _check_unknown_tool(session: ClientSession, unknown_name: str) -> Smok
         call_result = await session.call_tool(
             unknown_name,
             {},
-            read_timeout_seconds=SMOKE_CALL_TIMEOUT_S,
+            read_timeout_seconds=plus_running_pause(SMOKE_CALL_TIMEOUT_S),
             allow_input_required=True,
             allow_claimed=True,
         )

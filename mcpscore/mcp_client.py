@@ -35,6 +35,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 from mcp.types import Implementation
 from mcp_types import (
+    INTERNAL_ERROR,
     ListResourceTemplatesResult,
     PaginatedRequestParams,
     Prompt,
@@ -49,6 +50,7 @@ from .apps import UI_EXTENSION, UI_EXTENSION_SETTINGS
 from .credential_challenge import challenge_summary, is_credential_challenge, redact_values
 from .diagnostics import validation_diagnostics
 from .enums import ConnectionErrorReason, MCPTransportType
+from .pacing import PacedDeadline, is_retry, paced_deadline, paced_timeout, paced_wait_budget, paced_wait_for
 from .probes import (
     CLIENT_NAME,
     ERROR_INVALID_PARAMS,
@@ -821,16 +823,15 @@ class MCPClient:
                 ClientSession(
                     read_stream,
                     write_stream,
-                    read_timeout_seconds=REQUEST_TIMEOUT_S,
+                    # Our own pace-aware bounds hold each request to REQUEST_TIMEOUT_S of server time.
+                    read_timeout_seconds=REQUEST_TIMEOUT_S + paced_wait_budget(),
                     client_info=Implementation(name=CLIENT_NAME, version=client_version()),
                     # Some servers expose skills or UI tools only to a client that declares the extension.
                     extensions={SKILLS_EXTENSION: {}, UI_EXTENSION: UI_EXTENSION_SETTINGS},
                 )
             )
-            init_result: InitializeResult = await asyncio.wait_for(
-                session.initialize(),
-                timeout=self.timeout or HANDSHAKE_TIMEOUT_S,
-            )
+            async with paced_timeout(self.timeout or HANDSHAKE_TIMEOUT_S):
+                init_result: InitializeResult = await session.initialize()
             connection_time_ms = int((time.perf_counter() - start_time) * 1000)
         except BaseException:
             # Includes CancelledError thrown by the transport's anyio task
@@ -1349,7 +1350,10 @@ class MCPClient:
                 # and ignores this client's setting (mcp 2.2.0, #3397).
                 headers=self.headers,
                 limits=httpx2.Limits(max_connections=100, max_keepalive_connections=20),
-                event_hooks={"response": [self._cap_answer]},
+                event_hooks={
+                    "request": [self._forget_refused_call],
+                    "response": [self._record_refused_call, self._cap_answer],
+                },
             )
 
             # Establish connection using MCP SDK's sse_client
@@ -1524,10 +1528,8 @@ class MCPClient:
         async def observe(listing_name: str, probe_id: str) -> ProbeResult:
             cursor = f"{INVALID_CURSOR_PREFIX}{uuid4().hex}"
             try:
-                await asyncio.wait_for(
-                    fetch_pages[listing_name](params=PaginatedRequestParams(cursor=cursor)),
-                    timeout=INVALID_CURSOR_PROBE_TIMEOUT_S,
-                )
+                async with paced_timeout(INVALID_CURSOR_PROBE_TIMEOUT_S):
+                    await fetch_pages[listing_name](params=PaginatedRequestParams(cursor=cursor))
             except MCPError as raised:
                 exc = self._with_http_status(raised, _LISTING_METHODS[listing_name], None)
                 if isinstance(exc, UnreadAnswerError):
@@ -1556,6 +1558,10 @@ class MCPClient:
                     )
                 outcome = ProbeOutcome.SUPPORTED if exc.code == ERROR_INVALID_PARAMS else ProbeOutcome.UNSUPPORTED
                 return ProbeResult(probe_id, outcome, {"error_code": exc.code})
+            except TimeoutError:
+                if (status := self._throttled_before_timeout(_LISTING_METHODS[listing_name])) is not None:
+                    return throttled_result(probe_id, status)
+                return ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": "TimeoutError"})
             except Exception as exc:  # noqa: BLE001 — probes never abort an audit
                 return ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": type(exc).__name__})
             return ProbeResult(probe_id, ProbeOutcome.UNSUPPORTED, {"error_code": None, "response_kind": "page"})
@@ -1568,15 +1574,20 @@ class MCPClient:
 
         Raises:
             RuntimeError: No session is open.
-            MCPError: The server answered with an error, or the request timed out.
+            MCPError: The server answered with an error.
+            TimeoutError: No answer came within ``REQUEST_TIMEOUT_S``, rate-limit pauses not counted.
 
         """
         if not self.session:
             raise RuntimeError(ERROR_NO_ACTIVE_SESSION)
         try:
-            result = await self.session.send_request(RawRequest(method=method, params=params), RawResult)
+            # The session's own deadline is widened by the pacing budget, so each call keeps this unpaced bound.
+            async with paced_timeout(REQUEST_TIMEOUT_S):
+                result = await self.session.send_request(RawRequest(method=method, params=params), RawResult)
         except MCPError as exc:
             raise self._with_http_status(exc, method, params) from exc
+        except TimeoutError:
+            raise self._throttled_timeout(method, params) from None
         return dict(result.model_extra or {})
 
     @staticmethod
@@ -1597,17 +1608,20 @@ class MCPClient:
         return None
 
     async def _forget_refused_call(self, request: httpx2.Request) -> None:
-        """Drop an earlier attempt's status when the same call is sent again."""
-        if (key := await self._request_key(request)) is not None:
+        """Drop an earlier call's status when the same call is sent again; a retry keeps it until answered."""
+        if not is_retry(request) and (key := await self._request_key(request)) is not None:
             self._refused_calls.pop(key, None)
             self._unread_calls.discard(key)
 
     async def _cap_answer(self, response: httpx2.Response) -> None:
-        """Bound the answer body's read, and remember the call whose answer was cut off."""
+        """Bound the answer body's read, and remember the call whose answer was cut off.
+
+        A throttled answer is not remembered: its status, not its body, is what the call reports.
+        """
         key = await self._request_key(response.request)
 
         def record() -> None:
-            if key is not None:
+            if key is not None and response.status_code not in THROTTLED_STATUSES:
                 self._unread_calls.add(key)
 
         cap_body(response, record)
@@ -1624,6 +1638,19 @@ class MCPClient:
             self._initialize_status = response.status_code
         if response.status_code >= 400:
             self._refused_calls[key] = response.status_code
+        else:
+            self._refused_calls.pop(key, None)
+
+    def _throttled_before_timeout(self, method: str, params: Any = None) -> int | None:
+        """Return the throttled status a call recorded before its deadline fired, None if it recorded none."""
+        status = self._refused_calls.pop(_call_key(method, params), None)
+        return status if status in THROTTLED_STATUSES else None
+
+    def _throttled_timeout(self, method: str, params: Any) -> Exception:
+        """Return the error for a call whose deadline fired: its throttled status if it had one, else a timeout."""
+        if (status := self._throttled_before_timeout(method, params)) is None:
+            return TimeoutError()
+        return HTTPRefusedCallError(MCPError(INTERNAL_ERROR, "Server returned an error response"), status)
 
     def _with_http_status(self, exc: MCPError, method: str, params: Any) -> MCPError:
         """Attach the HTTP error status of the failed call, if it got one, to its error.
@@ -1639,13 +1666,19 @@ class MCPClient:
         return exc if status is None else HTTPRefusedCallError(exc, status)
 
     async def read_resource_contents(self, uri: str) -> list[dict[str, Any]]:
-        """Read one resource and return its contents as wire-shaped dicts (``text`` or base64 ``blob``)."""
+        """Read one resource and return its contents as wire-shaped dicts (``text`` or base64 ``blob``).
+
+        Bounded by ``REQUEST_TIMEOUT_S`` like ``request_raw``, rate-limit pauses not counted.
+        """
         if not self.session:
             raise RuntimeError(ERROR_NO_ACTIVE_SESSION)
         try:
-            result = await self.session.read_resource(uri)
+            async with paced_timeout(REQUEST_TIMEOUT_S):
+                result = await self.session.read_resource(uri)
         except MCPError as exc:
             raise self._with_http_status(exc, "resources/read", {"uri": uri}) from exc
+        except TimeoutError:
+            raise self._throttled_timeout("resources/read", {"uri": uri}) from None
         return [item.model_dump(by_alias=True, mode="json", exclude_none=True) for item in result.contents]
 
     async def _list_all_pages(
@@ -1658,23 +1691,33 @@ class MCPClient:
         listing_name: str,
     ) -> list[Any] | None:
         """Collect a complete MCP listing while guarding against broken cursors."""
+        with paced_deadline(LISTING_TIMEOUT_S) as deadline:
+            return await self._list_pages(fetch_page, item_attribute, listing_name, deadline)
+
+    async def _list_pages(
+        self,
+        fetch_page: Callable[
+            ...,
+            Awaitable[ListToolsResult | ListResourcesResult | ListPromptsResult | ListResourceTemplatesResult],
+        ],
+        item_attribute: str,
+        listing_name: str,
+        deadline: PacedDeadline,
+    ) -> list[Any] | None:
+        """Collect the pages of one listing within *deadline*, each page within ``REQUEST_TIMEOUT_S``."""
         items: list[Any] = []
         seen_cursors: set[str] = set()
         cursor: str | None = None
         self.incomplete_listings.discard(listing_name)
         self.listing_errors.pop(listing_name, None)
-        deadline = time.monotonic() + LISTING_TIMEOUT_S
 
         for page_number in range(MAX_LISTING_PAGES):
-            # Clamp each page to whatever budget is left; at zero, wait_for
-            # raises immediately. One branch therefore covers both "this page
-            # stalled" and "the budget is already spent" — an earlier version
-            # had a separate pre-check that the clamp made unreachable.
-            remaining = max(deadline - time.monotonic(), 0)
+            # Each page gets REQUEST_TIMEOUT_S, clamped to what is left of the listing budget.
+            page_bound = min(deadline.remaining(), REQUEST_TIMEOUT_S)
             try:
-                response = await asyncio.wait_for(
+                response = await paced_wait_for(
                     fetch_page() if page_number == 0 else fetch_page(params=PaginatedRequestParams(cursor=cursor)),
-                    timeout=remaining,
+                    page_bound,
                 )
             except Exception as exc:  # noqa: BLE001 — SDK failures become collection evidence
                 # Preserve the original collection/verdict behavior while
@@ -1697,10 +1740,24 @@ class MCPClient:
                 if isinstance(exc, MCPError):
                     # Before the timeout check: an answer that came with an HTTP status was never a timeout.
                     exc = self._with_http_status(exc, _LISTING_METHODS[listing_name], None)
+                throttled_status = (
+                    self._throttled_before_timeout(_LISTING_METHODS[listing_name])
+                    if isinstance(exc, TimeoutError)
+                    else None
+                )
                 if isinstance(exc, ValidationError):
                     error.update(validation_diagnostics(exc))
                     logger.warning("Invalid %s catalog response; see collection diagnostics", listing_name)
-                elif isinstance(exc, TimeoutError):
+                elif throttled_status is not None:
+                    # The deadline fired after the server's refusal arrived: report the refusal, not silence.
+                    error.update(outcome="timeout", http_status=throttled_status)
+                    logger.warning(
+                        "Stopped listing %s: the server answered HTTP %d (%d page(s) collected)",
+                        listing_name,
+                        throttled_status,
+                        page_number,
+                    )
+                elif isinstance(exc, TimeoutError) and page_bound < REQUEST_TIMEOUT_S:
                     error["outcome"] = "timeout"
                     # Our clamp: the server kept answering, but the total budget
                     # for this listing ran out.
@@ -1710,7 +1767,7 @@ class MCPClient:
                         LISTING_TIMEOUT_S,
                         page_number,
                     )
-                elif is_sdk_timeout(exc):
+                elif is_sdk_timeout(exc) or isinstance(exc, TimeoutError):
                     error["outcome"] = "timeout"
                     # The session deadline: this server went silent on one request.
                     logger.warning(

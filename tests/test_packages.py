@@ -18,6 +18,7 @@ from typing import Any
 import httpx2
 import pytest
 
+from mcpscore import tls
 from mcpscore.packages import (
     MAX_METADATA_BYTES,
     InvalidCoordinateError,
@@ -512,17 +513,20 @@ class TestFetchFailuresAreData:
 
     async def test_creates_its_own_client_when_none_is_given(self, monkeypatch):
         transport = httpx2.MockTransport(_json_handler(NPM_PACKUMENT))
-        real_client = httpx2.AsyncClient
+        real_client = tls._PacedAsyncClient
+        built: list[dict] = []
 
         def patched(**kwargs):
+            built.append(kwargs)
             kwargs.setdefault("transport", transport)
             return real_client(**kwargs)
 
-        monkeypatch.setattr(httpx2, "AsyncClient", patched)
+        monkeypatch.setattr(tls, "_PacedAsyncClient", patched)
 
         meta = await fetch_package_metadata(PackageCoordinate.parse("npm:server"))
 
         assert meta.outcome is PackageOutcome.OK
+        assert len(built) == 1
 
 
 @pytest.mark.parametrize("notice", [None, "", "  ", 123])

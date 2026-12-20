@@ -7,8 +7,9 @@ import socket
 import httpx2
 import pytest
 
-from mcpscore import probes
+from mcpscore import probes, tls
 from mcpscore.enums import MCPTransportType
+from mcpscore.pacing import PacedDeadline
 from mcpscore.probes import (
     ERROR_HEADER_MISMATCH,
     ERROR_INVALID_PARAMS,
@@ -929,7 +930,7 @@ async def test_cache_scope_surface_respects_expired_total_deadline():
             target_version="2026-07-28",
             method="tools/list",
             item_key="tools",
-            deadline=0,
+            deadline=PacedDeadline(0),
             request_id_base=1,
         )
 
@@ -2191,13 +2192,13 @@ class TestAnonymousProbes:
             return httpx2.Response(401, headers={"WWW-Authenticate": "Bearer"}, json={})
 
         transport = httpx2.MockTransport(handler)
-        real_async_client = httpx2.AsyncClient
+        real_async_client = tls._PacedAsyncClient
 
         def patched_client(**kwargs):
             kwargs.setdefault("transport", transport)
             return real_async_client(**kwargs)
 
-        monkeypatch.setattr(httpx2, "AsyncClient", patched_client)
+        monkeypatch.setattr(tls, "_PacedAsyncClient", patched_client)
 
         await run_all_probes(URL, headers={"X-Api-Key": "sekret", "Authorization": "Bearer tok"})
 
@@ -2436,6 +2437,15 @@ def _throttling(handler, method: str, status: int = 429):
 
 
 @pytest.mark.asyncio
+async def test_an_error_on_a_throttled_exchange_is_reported_as_throttled():
+    plain = ProbeResult("p", ProbeOutcome.ERROR, {"exception": "ValueError"})
+    own_status = ProbeResult("p", ProbeOutcome.ERROR, {"http_status": 500})
+
+    assert probes._unless_throttled(plain, [429]).details["http_status"] == 429
+    assert probes._unless_throttled(own_status, [429]) is own_status
+    assert probes._unless_throttled(plain, []) is plain
+
+
 async def test_catalog_connection_probe_leaves_only_the_throttled_surface_unjudged():
     first_catalogs = {"tools": [], "resources": [{"uri": "file:///a"}], "prompts": [{"name": "review"}]}
     second_catalogs = {**first_catalogs, "resources": [{"uri": "file:///b"}]}
@@ -2452,6 +2462,35 @@ async def test_catalog_connection_probe_leaves_only_the_throttled_surface_unjudg
 
 
 @pytest.mark.asyncio
+async def test_catalog_connection_probe_reports_a_plainly_throttled_discovery():
+    catalogs: dict[str, list[dict]] = {"tools": [], "resources": [], "prompts": []}
+    handler = _catalog_handler(catalogs)
+
+    def throttled_discover(request: httpx2.Request) -> httpx2.Response:
+        if json.loads(request.content)["method"] == "server/discover":
+            return httpx2.Response(429, text="Too Many Requests")
+        return handler(request)
+
+    async with _client(throttled_discover) as first, _client(handler) as second:
+        results = await _probe_catalog_connection_independence(_HttpTarget(first, URL), _HttpTarget(second, URL))
+
+    assert {result.outcome for result in results.values()} == {ProbeOutcome.ERROR}
+    assert {result.details.get("http_status") for result in results.values()} == {429}
+
+
+async def test_a_probe_that_raises_after_a_throttled_answer_is_reported_as_throttled(monkeypatch):
+    async def raises_after_a_429(_target):
+        probes._note_status(429)
+        raise ValueError
+
+    monkeypatch.setitem(probes._HTTP_PROBES, PROBE_MALFORMED_JSON, raises_after_a_429)
+
+    results = await _run(_modern_server_handler)
+
+    assert results[PROBE_MALFORMED_JSON].outcome is ProbeOutcome.ERROR
+    assert results[PROBE_MALFORMED_JSON].details["http_status"] == 429
+
+
 async def test_catalog_connection_probe_leaves_every_surface_unjudged_when_discovery_was_throttled():
     catalogs: dict[str, list[dict]] = {"tools": [], "resources": [], "prompts": []}
     handler = _catalog_handler(catalogs)
@@ -3257,13 +3296,22 @@ class TestInvalidTokenProbe:
         assert results[PROBE_INVALID_TOKEN].outcome is ProbeOutcome.NOT_APPLICABLE
         assert len(_token_requests(seen)) == 2
 
-    @pytest.mark.parametrize("status", [302, 408, 429, 500, 503])
+    @pytest.mark.parametrize("status", [302, 500])
     async def test_inconclusive_answer_is_not_applicable(self, status):
         seen: list[httpx2.Request] = []
         answer = httpx2.Response(status, headers={"Location": "https://elsewhere.example/"})
         results = await _run(_token_gate(answer, seen))
 
         assert results[PROBE_INVALID_TOKEN].outcome is ProbeOutcome.NOT_APPLICABLE
+        assert len(_token_requests(seen)) == 1
+
+    @pytest.mark.parametrize("status", [408, 429, 503])
+    async def test_a_throttled_answer_is_reported_as_throttled(self, status):
+        seen: list[httpx2.Request] = []
+        results = await _run(_token_gate(httpx2.Response(status), seen))
+
+        assert results[PROBE_INVALID_TOKEN].outcome is ProbeOutcome.ERROR
+        assert results[PROBE_INVALID_TOKEN].details["http_status"] == status
         assert len(_token_requests(seen)) == 1
 
     async def test_public_initialize_is_not_proof(self):

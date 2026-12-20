@@ -18,7 +18,7 @@ from mcpscore.probes import ProbeOutcome
 from mcpscore.rules.base import SKIP_REASON_INSUFFICIENT_DATA, AuditData
 from mcpscore.rules.capabilities import CapabilityToolsPresentRule
 from mcpscore.session_reads import SESSION_READ_LIMIT, AnswerOverLimitError, cap_body
-from mcpscore.skills import UNOBSERVED_OUTCOMES, UnreadAnswerError, rpc_error
+from mcpscore.skills import UNOBSERVED_OUTCOMES, HTTPRefusedCallError, UnreadAnswerError, rpc_error
 from mcpscore.tls import async_client
 
 URL = "https://example.com/mcp"
@@ -145,6 +145,98 @@ async def test_oversized_listing_page_is_recorded_as_unread(
         await client.cleanup()
 
 
+async def test_an_oversized_throttled_listing_answer_keeps_its_status() -> None:
+    def answer(body: dict[str, Any]) -> httpx2.Response | None:
+        if body.get("method") != "tools/list":
+            return None
+        return httpx2.Response(429, headers={"content-type": "application/json"}, stream=_Body(_endless))
+
+    client, connected = await _connect(_server(answer))
+    try:
+        assert connected
+        async with asyncio.timeout(DEADLINE_S):
+            assert await client.list_tools() is None
+        assert client.listing_errors["tools"]["http_status"] == 429
+        assert client._unread_calls == set()
+    finally:
+        await client.cleanup()
+
+
+async def _stalled() -> AsyncIterator[bytes]:
+    await asyncio.sleep(3600)
+    yield b""
+
+
+async def test_a_throttled_answer_whose_body_stalls_still_reports_its_status() -> None:
+    def answer(body: dict[str, Any]) -> httpx2.Response | None:
+        if body.get("method") != "resources/read":
+            return None
+        return httpx2.Response(429, headers={"content-type": "application/json"}, stream=_Body(_stalled))
+
+    client, connected = await _connect(_server(answer))
+    try:
+        assert connected
+        with pytest.raises(HTTPRefusedCallError) as caught:
+            async with asyncio.timeout(5):
+                await client.read_resource_contents(URI)
+        assert caught.value.http_status == 429
+    finally:
+        await client.cleanup()
+
+
+def _throttled_then_silent(method: str) -> httpx2.MockTransport:
+    """Answer *method* with a 429 naming no wait, then never answer its retry; serve the handshake otherwise."""
+    attempts: list[int] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return httpx2.Response(405)
+        body = json.loads(request.content)
+        if body.get("method") == method:
+            attempts.append(1)
+            if len(attempts) == 1:
+                return httpx2.Response(429, headers={"retry-after": "0"})
+            await asyncio.sleep(3600)
+        if body.get("method") == "initialize":
+            return _initialize_result(body)
+        if "id" not in body:
+            return httpx2.Response(202)
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {}})
+
+    return httpx2.MockTransport(handler)
+
+
+async def test_a_listing_retry_cut_off_by_its_deadline_keeps_the_429(monkeypatch, use_pacer) -> None:
+    from mcpscore import pacing
+
+    use_pacer(pacing.ThrottlePacer())
+    monkeypatch.setattr(mcp_client, "REQUEST_TIMEOUT_S", 0.2)
+    client, connected = await _connect(_throttled_then_silent("tools/list"))
+    try:
+        assert connected
+        async with asyncio.timeout(DEADLINE_S):
+            assert await client.list_tools() is None
+        assert client.listing_errors["tools"]["http_status"] == 429
+    finally:
+        await client.cleanup()
+
+
+async def test_an_extension_call_retry_cut_off_by_its_deadline_keeps_the_429(monkeypatch, use_pacer) -> None:
+    from mcpscore import pacing
+
+    use_pacer(pacing.ThrottlePacer())
+    monkeypatch.setattr(mcp_client, "REQUEST_TIMEOUT_S", 0.2)
+    client, connected = await _connect(_throttled_then_silent("skills/get"))
+    try:
+        assert connected
+        with pytest.raises(HTTPRefusedCallError) as caught:
+            async with asyncio.timeout(DEADLINE_S):
+                await client.request_raw("skills/get", {"uri": "skill://demo/SKILL.md"})
+        assert caught.value.http_status == 429
+    finally:
+        await client.cleanup()
+
+
 async def test_oversized_resource_read_is_unobserved() -> None:
     def answer(body: dict[str, Any]) -> httpx2.Response | None:
         return _answer(_Body(_endless)) if body.get("method") == "resources/read" else None
@@ -213,6 +305,17 @@ def test_capability_rule_skips_a_first_page_that_was_not_read() -> None:
     assert CapabilityToolsPresentRule().skip_reason(audit_data) == SKIP_REASON_INSUFFICIENT_DATA
 
     audit_data.listing_errors = {"tools": {"outcome": "unread", "page_index": 2}}
+    assert CapabilityToolsPresentRule().skip_reason(audit_data) is None
+
+
+@pytest.mark.parametrize("status", [408, 429, 503])
+def test_capability_rule_skips_a_throttled_first_page(status: int) -> None:
+    audit_data = AuditData()
+    audit_data.listings_attempted = frozenset({"tools"})
+    audit_data.listing_errors = {"tools": {"outcome": "rpc_error", "http_status": status, "page_index": 0}}
+    assert CapabilityToolsPresentRule().skip_reason(audit_data) == SKIP_REASON_INSUFFICIENT_DATA
+
+    audit_data.listing_errors = {"tools": {"outcome": "rpc_error", "http_status": 500, "page_index": 0}}
     assert CapabilityToolsPresentRule().skip_reason(audit_data) is None
 
 

@@ -196,3 +196,40 @@ class TestMCPClientSSE:
 
             # Verify cleanup was called
             assert mcp_client.session is not None  # Session object still exists
+
+
+async def test_sse_calls_keep_the_status_of_a_refused_post() -> None:
+    from mcpscore import mcp_client as module
+
+    client = MCPClient()
+    refused: list[httpx2.Response] = []
+    transport = httpx2.MockTransport(lambda _request: httpx2.Response(429))
+    real_async_client = module.async_client
+
+    def check_client_factory_call(*_args, **kwargs):
+        http = kwargs["httpx_client_factory"]()
+
+        async def enter(*_args):
+            refused.append(
+                await http.post(
+                    "https://example.com/messages", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+                )
+            )
+            return AsyncMock(), AsyncMock()
+
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(side_effect=enter)
+        context.__aexit__ = AsyncMock()
+        return context
+
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    with (
+        patch.object(module, "async_client", lambda **kw: real_async_client(transport=transport, **kw)),
+        patch.object(module, "sse_client", side_effect=check_client_factory_call),
+        patch.object(module, "ClientSession", return_value=session),
+    ):
+        await client.connect_to_server(MCPTransportType.SSE, "https://example.com/sse")
+
+    assert refused[0].status_code == 429
+    assert client._refused_calls == {("tools/list", None): 429}

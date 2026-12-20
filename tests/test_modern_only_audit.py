@@ -900,3 +900,31 @@ def test_a_stdio_probe_refused_for_a_credential_is_not_a_readiness_failure():
     audit = AuditData(protocol_version="2026-07-28", transport_type=MCPTransportType.STDIO, probes=results)
 
     assert StatelessRequestReadinessRule().skip_reason(audit) == "insufficient-data"
+
+
+async def test_a_modern_only_audit_reports_retries_cut_off_before_and_after_its_reset(
+    monkeypatch: pytest.MonkeyPatch, use_pacer
+) -> None:
+    from mcpscore import pacing
+
+    pacer = use_pacer(pacing.ThrottlePacer())
+
+    async def probes_with_a_cut_off_retry(
+        _target: StdioServerParameters, *, require_modern_support: bool = False
+    ) -> dict[str, ProbeResult]:
+        pacer.note_interrupted(429)
+        return _modern_probe_results()
+
+    async def skills_with_a_cut_off_retry(_target: object) -> None:
+        pacer.note_interrupted(503)
+
+    monkeypatch.setattr(mcp_auditor, "run_stdio_probes", probes_with_a_cut_off_retry)
+    auditor = MCPAuditor()
+    monkeypatch.setattr(auditor, "_collect_skills_stateless", skills_with_a_cut_off_retry)
+
+    assert await auditor.audit_modern_only(StdioServerParameters(command="python", args=["server.py"])) is True
+
+    report = auditor.throttled_report()
+    assert report is not None
+    assert report["interrupted"] == 2
+    assert report["statuses"] == [429, 503]

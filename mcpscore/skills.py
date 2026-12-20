@@ -31,6 +31,7 @@ import yaml
 
 from .credential_challenge import is_credential_challenge
 from .html_text import unescape
+from .pacing import paced_timeout
 from .report_evidence import report_evidence
 from .sdk_errors import CONNECTION_CLOSED_REASON, SESSION_LOST_REASON, is_sdk_timeout, unanswered_reason
 from .throttling import THROTTLED_STATUSES
@@ -100,6 +101,7 @@ class SkillFile:
     error: str | None = None
     """``rpc_error``, ``timeout``, ``empty`` or ``exception`` when the read did not return content."""
     error_code: int | None = None
+    http_status: int | None = None
 
 
 @dataclass
@@ -124,6 +126,8 @@ class DirectoryRead:
     error: dict[str, Any] | None = None
     incomplete: bool = False
     """A later page failed, or the page limit was reached."""
+    page_error: dict[str, Any] | None = None
+    """The unobserved failure (a timeout, throttling) of a later page; the children received stay recorded."""
 
 
 @dataclass
@@ -137,6 +141,8 @@ class SkillsEvidence:
     entries: list[Any] | None = None
     """Raw ``skills/list`` entries in listing order; None when the method failed."""
     list_error: dict[str, Any] | None = None
+    list_page_error: dict[str, Any] | None = None
+    """The failure that cut the listing short after its first page."""
     list_malformed: bool = False
     """The result had no ``skills`` array."""
     list_incomplete: bool = False
@@ -754,6 +760,7 @@ async def _list(session: SkillsSession, evidence: SkillsEvidence, *, stateless: 
             else:
                 evidence.entries = entries
                 evidence.list_incomplete = True
+                evidence.list_page_error = rpc_error(exc)
             return
         if stateless and page == 0:
             evidence.stateless_list = _list_hints(result)
@@ -859,6 +866,8 @@ async def _read_directory(session: SkillsSession, uri: str, kind: str, reads: li
             elif error["outcome"] not in UNOBSERVED_OUTCOMES:
                 # An answered failure on a later page is judged; the children received stay recorded.
                 read.error = error
+            else:
+                read.page_error = error
             return read
         read.error = None
         items = result.get("resources") if isinstance(result, dict) else None
@@ -920,7 +929,9 @@ async def _read(session: SkillsSession, uri: str, keep_text: bool) -> SkillFile:
         contents = await session.read_resource_contents(uri)
     except Exception as exc:  # noqa: BLE001 — a failed read is evidence, not an audit abort
         error = rpc_error(exc)
-        return SkillFile(uri, error=error["outcome"], error_code=error.get("error_code"))
+        return SkillFile(
+            uri, error=error["outcome"], error_code=error.get("error_code"), http_status=error.get("http_status")
+        )
     decoded = content_bytes(contents, uri)
     if decoded is None:
         return SkillFile(uri, error="empty")
@@ -967,7 +978,7 @@ async def collect_skills(
     evidence = SkillsEvidence(settings=settings, stateless=stateless)
     phase = "list"
     try:
-        async with asyncio.timeout(COLLECTION_TIMEOUT_S):
+        async with paced_timeout(COLLECTION_TIMEOUT_S):
             await _list(session, evidence, stateless=stateless)
             phase = "listed"
             # Concurrent, so stalled skills/get or directory calls cannot starve the file reads the integrity and

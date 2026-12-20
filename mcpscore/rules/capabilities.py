@@ -19,6 +19,7 @@ from abc import abstractmethod
 from mcp_types import ServerCapabilities
 from pydantic import BaseModel
 
+from ..throttling import THROTTLED_STATUSES
 from .base import (
     SKIP_REASON_INSUFFICIENT_DATA,
     SKIP_REASON_NOT_APPLICABLE,
@@ -135,14 +136,15 @@ class CapabilityDeclarationRule(BaseRule):
         return RuleSeverity.CRITICAL
 
     def skip_reason(self, audit_data: AuditData) -> str | None:
-        """Skip when this feature's listing was never attempted, or its first page was too large to read.
+        """Skip when this feature's listing was never attempted, or its first page was unread or throttled.
 
-        Silence is not evidence, and neither is an answer that was not read.
+        Silence is not evidence, and neither is an answer that was not read or a refusal for want of capacity.
         """
         if self.feature not in audit_data.listings_attempted:
             return SKIP_REASON_INSUFFICIENT_DATA
         error = audit_data.listing_errors.get(self.feature, {})
-        if error.get("outcome") == "unread" and error.get("page_index") == 0:
+        unobserved = error.get("outcome") == "unread" or error.get("http_status") in THROTTLED_STATUSES
+        if unobserved and error.get("page_index") == 0:
             return SKIP_REASON_INSUFFICIENT_DATA
         return None
 

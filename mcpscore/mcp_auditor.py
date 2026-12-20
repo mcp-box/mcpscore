@@ -20,6 +20,7 @@ from .credential_challenge import challenge_summary, redact_tree
 from .diagnostics import entity_label, nesting_exceeds, validation_diagnostics
 from .enums import MCPTransportType
 from .mcp_client import MCPClient
+from .pacing import ThrottleMark, interruptions_since, throttle_mark
 from .packages import PackageCoordinate, PackageOutcome, fetch_package_metadata
 from .probes import (
     AUTH_GATED_STATUSES,
@@ -53,6 +54,7 @@ from .rules.base import (
 from .rules.packaging import PACKAGING_GROUP
 from .skills import SkillsEvidence, collect_skills, declared_settings, skills_report, stateless_first_page
 from .spec import DRAFT, LATEST, Era, is_version_identifier
+from .throttling import THROTTLED_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +152,9 @@ class MCPAuditor:
         """Own severity of every re-ranked rule that ran, for the report's ``from``."""
         self.mcp_client: MCPClient | None = None
         self.audit_data: AuditData = AuditData()
+        self.throttle_interruptions: list[int] = []
+        """The throttled status of each request the run's deadlines cut off while retrying it."""
+        self._throttle_mark = throttle_mark()
         self.score: int = 0
         self.max_score: int = 0
         self.rules: list[BaseRule] = list(create_all_rules())
@@ -216,7 +221,7 @@ class MCPAuditor:
 
         return self.score, self.max_score
 
-    def _reset_run_state(self) -> None:
+    def _reset_run_state(self, throttle_start: ThrottleMark | None = None) -> None:
         """Reset all per-run state so a reused auditor never leaks a prior run.
 
         Both audit entry points call this first: scores, results, skipped
@@ -224,6 +229,9 @@ class MCPAuditor:
         data are all per-run.
         """
         self.audit_data = AuditData()
+        self.throttle_interruptions = []
+        # An entry point that sent requests before resetting passes the mark it took first.
+        self._throttle_mark = throttle_start or throttle_mark()
         self.score = 0
         self.max_score = 0
         self.results = []
@@ -301,6 +309,7 @@ class MCPAuditor:
             genuine, and score a gated server as partial)
 
         """
+        mark = throttle_mark()
         if isinstance(target, str):
             url: str | None = target
             if not url.startswith(("http://", "https://")):
@@ -323,7 +332,7 @@ class MCPAuditor:
         if probe_gated(probes.get(PROBE_STATELESS_LIST)):
             return False
 
-        self._reset_run_state()
+        self._reset_run_state(mark)
 
         self.audit_data.probes = probes
         self.audit_data.transport_type = transport
@@ -658,6 +667,8 @@ class MCPAuditor:
         A rule that raises is recorded in skipped_rules with reason
         ``rule-error``, and the remaining rules still run.
         """
+        # Every entry point collects before it runs the rules, so this ends the run's throttle accounting.
+        self.throttle_interruptions = interruptions_since(self._throttle_mark)
         # Readiness promotion (methodology.mdx): a server on the modern lifecycle has its
         # readiness rules counted in the main score; legacy-only servers keep them
         # informative. Partial audits are never promoted.
@@ -1210,6 +1221,9 @@ class MCPAuditor:
             # Listings whose pagination failed part-way (error, cursor loop, or
             # page bound): their items were judged, but completeness-dependent
             # rules were skipped as insufficient-data.
+            # Probes and listings left unobserved because the server kept throttling
+            # (408/429/503); None when nothing was. The score covers what was observed.
+            "throttled": self.throttled_report(),
             "incomplete_listings": sorted(self.audit_data.incomplete_listings),
             "listing_errors": deepcopy(self.audit_data.listing_errors),
             # Keep this deliberately narrower than the SDK's Implementation
@@ -1295,6 +1309,60 @@ class MCPAuditor:
                 "Metadata); MCP Enterprise-Managed Authorization 2026-07-28 §6 (Discovery)"
             ),
         }
+
+    def throttled_report(self) -> dict | None:
+        """Count what throttling left unobserved, and the statuses; None if nothing was.
+
+        ``interrupted`` counts requests a deadline cut off while they waited to retry, or retried, a throttled answer.
+        """
+        statuses: set[int] = set()
+        probes = 0
+        for result in (self.audit_data.probes or {}).values():
+            status = result.details.get("http_status")
+            if result.outcome is ProbeOutcome.ERROR and status in THROTTLED_STATUSES:
+                probes += 1
+                statuses.add(status)
+        listings: list[str] = []
+        for name, error in self.audit_data.listing_errors.items():
+            if error.get("http_status") in THROTTLED_STATUSES:
+                listings.append(name)
+                statuses.add(error["http_status"])
+        skills = self.audit_data.skills
+        if skills is not None:
+            errors = (skills.list_error, skills.list_page_error, (skills.stateless_list or {}).get("error"))
+            throttled = [error["http_status"] for error in errors if error and error.get("outcome") == "throttled"]
+            if throttled:
+                listings.append("skills")
+                statuses.update(throttled)
+        calls = 0
+        for status in self._extension_call_statuses():
+            if status in THROTTLED_STATUSES:
+                calls += 1
+                statuses.add(status)
+        # Every request passes the pacer, so this also catches a cut-off retry no check could attribute.
+        interrupted = len(self.throttle_interruptions)
+        statuses.update(self.throttle_interruptions)
+        if not probes and not listings and not calls and not interrupted:
+            return None
+        return {
+            "probes": probes,
+            "listings": sorted(listings),
+            "calls": calls,
+            "interrupted": interrupted,
+            "statuses": sorted(statuses),
+        }
+
+    def _extension_call_statuses(self) -> list[int | None]:
+        """Return the HTTP status of each failed skills and MCP Apps call after the listings."""
+        errors: list[dict[str, Any] | None] = []
+        if (skills := self.audit_data.skills) is not None:
+            errors += [get.error for get in skills.gets]
+            errors += [skills.unknown_get.error] if skills.unknown_get is not None else []
+            errors += [read.error or read.page_error for read in skills.directory_reads]
+            errors += [{"http_status": file.http_status} for file in skills.files.values()]
+        if (apps := self.audit_data.apps) is not None:
+            errors += [read.error for read in apps.reads.values()]
+        return [error.get("http_status") for error in errors if error]
 
     def _credential_challenge_report(self) -> dict | None:
         """Report a credential refusal sent as a JSON-RPC error instead of HTTP 401/403, without scoring it.

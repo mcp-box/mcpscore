@@ -58,9 +58,10 @@ extra processes stay silent.
 |---|---|---|
 | `--config FILE` | nearest `mcpscore.toml` or `[tool.mcpscore]` up to the repository root | Turns rules off, changes their severity, and sets a `[gate] fail_on` severity that exits `3`. Changes this run's score only; mcpscore.dev and the badge never apply it. See [configure rules](/configure-rules). |
 | `--no-config` | off | Ignores any configuration file. Standard rules and weights. |
-| `--fail-under PCT` | none | Exits `3` when the score as a rounded percentage is below `PCT` (0 to 100). A partial audit always fails it. |
+| `--fail-under PCT` | none | Exits `3` when the score as a rounded percentage is below `PCT` (0 to 100). A partial or throttled audit always fails it. |
 | `--fail-under-readiness PCT` | none | Exits `3` when the readiness percentage for the latest spec revision is below `PCT`. Skipped when readiness was not assessed. |
-| `--fail-on SEVERITY` | none | Exits `3` when any failed rule counted in the score is at or above `SEVERITY` (`critical`, `high`, `medium`, or `low`), whatever the score. The flag form of `[gate] fail_on`. A partial audit is judged on the checks that ran, and the gate line says so. See [fail on a severity](#fail-on-a-severity). |
+| `--fail-on SEVERITY` | none | Exits `3` when any failed rule counted in the score is at or above `SEVERITY` (`critical`, `high`, `medium`, or `low`), whatever the score. The flag form of `[gate] fail_on`. A partial or throttled audit is judged on the checks that ran, and the gate line says so. See [fail on a severity](#fail-on-a-severity). |
+| `--throttle-wait SECONDS` | `150` | When the server rate-limits the audit (HTTP `429`, or `408`/`503` with a wait it names in `Retry-After` or `RateLimit-Reset`), waits as asked and retries, up to `SECONDS` in total. `0` turns waiting off. Checks the server kept refusing are skipped, and the report lists them under `throttled`. |
 
 ## Smoke checks
 

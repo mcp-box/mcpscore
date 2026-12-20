@@ -105,6 +105,7 @@ def _report_payload(**overrides) -> dict:
         "authenticated": False,
         "partial": False,
         "partial_reason": None,
+        "throttled": None,
         "summary": {"total": 2, "passed": 1, "failed": 1, "skipped": 0, "by_severity": {}},
         "results": [],
         "skipped_rules": [],
@@ -1788,6 +1789,29 @@ class TestPartialAuditOutcomeLine:
         # The exact string a full audit prints must not appear for a partial one.
         assert not [line for line in lines if line.startswith("Audit finished. Final score:")]
 
+    def test_throttled_puts_the_qualifier_on_the_score_line_and_says_what_went_unobserved(
+        self, caplog: LogCaptureFixture
+    ) -> None:
+        lines = self._outcome_lines(
+            caplog,
+            score=5,
+            max_score=5,
+            results=[{"rule_id": "security_tls_enabled"}],
+            skipped_rules=[{"rule_id": f"skip{i}", "group_name": "auth"} for i in range(132)],
+            summary={"total": 1, "passed": 1, "failed": 0, "skipped": 132, "by_severity": {}},
+            throttled={"probes": 21, "listings": ["tools"], "calls": 2, "interrupted": 1, "statuses": [429]},
+        )
+
+        score_line = next(line for line in lines if "5/5" in line)
+        assert "THROTTLED" in score_line
+        assert "1 of 133 checks" in score_line
+        assert not [line for line in lines if line.startswith("Audit finished. Final score:")]
+        assert any(
+            "kept answering HTTP 429, so 21 probes and the tools listing and 2 skills or MCP Apps calls"
+            " and 1 request cut off while retrying went unobserved" in line
+            for line in lines
+        )
+
     def test_full_audit_line_is_unchanged(self, caplog: LogCaptureFixture) -> None:
         lines = self._outcome_lines(caplog, score=127, max_score=136)
 
@@ -1928,6 +1952,17 @@ class TestStdioCommandCliFlow:
     )
     def test_misplaced_stdio_options(self, stdio: list[str] | None, expected: list[str]) -> None:
         assert misplaced_stdio_options(stdio) == expected
+
+    def test_throttle_wait_defaults_to_the_pacing_budget(self) -> None:
+        from mcpscore.pacing import DEFAULT_MAX_WAIT_S
+
+        assert parse_cli_args(["https://x.example/mcp"]).throttle_wait == DEFAULT_MAX_WAIT_S
+        assert parse_cli_args(["--throttle-wait", "0", "https://x.example/mcp"]).throttle_wait == 0.0
+
+    @pytest.mark.parametrize("value", ["-1", "soon", "inf", "nan"])
+    def test_throttle_wait_rejects_what_is_not_a_number_of_seconds(self, value: str) -> None:
+        with pytest.raises(SystemExit):
+            parse_cli_args(["--throttle-wait", value, "https://x.example/mcp"])
 
     def test_double_dash_after_stdio_goes_to_the_server(self) -> None:
         """``--`` after --stdio is part of the server command, on every Python version."""
@@ -2242,6 +2277,18 @@ class TestFailUnder:
         assert code == 3
         assert "partial audit" in caplog.text
 
+    def test_throttled_audit_always_fails_the_gate(self, caplog: LogCaptureFixture) -> None:
+        """A throttled audit cannot demonstrate a threshold: 5/5 from one check must not pass."""
+        from mcpscore.cli import fail_under_exit_code
+
+        args = self._args(argv=["--fail-under", "50"])
+        report = _report_payload(score=5, max_score=5, throttled={"probes": 21, "listings": [], "statuses": [429]})
+        with caplog.at_level(logging.ERROR):
+            code = fail_under_exit_code(args, report)
+
+        assert code == 3
+        assert "rate-limited this audit" in caplog.text
+
     def test_readiness_gate(self, caplog: LogCaptureFixture) -> None:
         """Readiness gates on its own axis; 3/13 = 23% fails a 50% bar."""
         from mcpscore.cli import fail_under_exit_code
@@ -2311,6 +2358,17 @@ class TestFailUnder:
 
         assert "auth_metadata_https (partial audit: only the checks that ran were judged)" in caplog.text
         assert "--fail-on high passed on a partial audit: only the checks that ran were judged" in caplog.text
+
+    def test_fail_on_judges_a_throttled_audit_on_what_ran(self, caplog: LogCaptureFixture) -> None:
+        from mcpscore.cli import fail_under_exit_code
+
+        args = self._args(argv=["--fail-on", "high"])
+        throttled = {"probes": 3, "listings": [], "statuses": [429]}
+        clean = _report_payload(throttled=throttled, results=[self._failed("x", "CRITICAL", passed=True)])
+        with caplog.at_level(logging.WARNING):
+            assert fail_under_exit_code(args, clean) == 0
+
+        assert "--fail-on high passed on a throttled audit: only the checks that ran were judged" in caplog.text
 
     def test_the_config_gate_judges_a_partial_audit_on_what_ran(self, caplog: LogCaptureFixture) -> None:
         from mcpscore.cli import fail_under_exit_code

@@ -42,7 +42,6 @@ import logging
 import re
 import socket
 from subprocess import DEVNULL
-import time
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TextIO, cast
 
 if TYPE_CHECKING:
@@ -60,6 +59,7 @@ from mcp_types import JSONRPCRequest
 from pydantic import TypeAdapter
 
 from mcpscore.credential_challenge import is_credential_challenge
+from mcpscore.pacing import PacedDeadline, paced_deadline, paced_timeout, watch_interrupted_throttling
 from mcpscore.redirects import REDIRECT_STATUSES, send_within_origin
 from mcpscore.report_evidence import report_evidence
 from mcpscore.skills import HTTPRefusedCallError
@@ -698,17 +698,22 @@ def _watch_throttling() -> Generator[list[int]]:
     answers: list[int] = []
     token = _throttled_answers.set(answers)
     try:
-        yield answers
+        with watch_interrupted_throttling(answers):
+            yield answers
     finally:
         _throttled_answers.reset(token)
 
 
 def _unless_throttled(result: ProbeResult, answers: list[int]) -> ProbeResult:
-    """Turn a result into ``ERROR`` when any of its requests was throttled, so no rule judges it.
+    """Turn a result into a throttled ``ERROR`` when any of its requests was throttled, so no rule judges it.
 
-    A 429 reads as a rejection to a probe that expects one and as a failure to a probe that expects an answer.
+    A 429 reads as a rejection to a probe that expects one and as a failure to a probe that expects an answer, and a
+    throttled discovery can look like nothing to probe. An error without an HTTP status of its own is put down to the
+    throttling, so the report counts it.
     """
-    if not answers or result.outcome not in (ProbeOutcome.SUPPORTED, ProbeOutcome.UNSUPPORTED):
+    if not answers:
+        return result
+    if result.outcome is ProbeOutcome.ERROR and "http_status" in result.details:
         return result
     return throttled_result(result.probe_id, answers[0])
 
@@ -886,7 +891,7 @@ class _HttpTarget:
             request.headers.pop(header, None)
         response: httpx2.Response | None = None
         try:
-            async with asyncio.timeout(PROBE_TIMEOUT_S):
+            async with paced_timeout(PROBE_TIMEOUT_S):
                 response = (
                     await send_within_origin(self.client, request, stream=True, **_no_client_auth(anonymous))
                     if follow_redirects
@@ -968,45 +973,47 @@ class _HttpTarget:
         """
         probe_headers = {**headers, "Accept-Encoding": "identity"}
         try:
-            async with asyncio.timeout(PROBE_TIMEOUT_S):
-                async with self.client.stream(
+            async with (
+                paced_timeout(PROBE_TIMEOUT_S),
+                self.client.stream(
                     "POST",
                     self.url,
                     content=content,
                     headers=probe_headers,
                     timeout=PROBE_TIMEOUT_S,
                     follow_redirects=False,
-                ) as response:
-                    status_code = response.status_code
-                    _note_status(status_code)
-                    response_headers = dict(response.headers)
-                    encoding = response.headers.get("content-encoding", "").strip().lower()
-                    encoded = encoding not in ("", "identity")
-                    body = bytearray()
-                    truncated = False
-                    limit = _RAW_BODY_SCAN_LIMIT if body_limit is None else body_limit(response)
-                    if limit == 0:
-                        return (
-                            _HttpProbeResponse(status_code=status_code, headers=response_headers, payload=None),
-                            None,
-                            "unread",
-                        )
-                    if not encoded:
-                        # No content-encoding, so aiter_bytes yields identity bytes and
-                        # performs no decompression — bounding the chunks bounds peak
-                        # memory. An encoded body is deliberately never iterated (the
-                        # `async with` closes it without decoding).
-                        async for chunk in response.aiter_bytes():
-                            space = limit - len(body)
-                            if len(chunk) > space:
-                                body.extend(chunk[:space])
-                                truncated = True
-                                break
-                            body.extend(chunk)
-                            if body_limit is not None and len(body) >= limit:
-                                # The caller needs no more; waiting for the next chunk could block on an open stream.
-                                truncated = True
-                                break
+                ) as response,
+            ):
+                status_code = response.status_code
+                _note_status(status_code)
+                response_headers = dict(response.headers)
+                encoding = response.headers.get("content-encoding", "").strip().lower()
+                encoded = encoding not in ("", "identity")
+                body = bytearray()
+                truncated = False
+                limit = _RAW_BODY_SCAN_LIMIT if body_limit is None else body_limit(response)
+                if limit == 0:
+                    return (
+                        _HttpProbeResponse(status_code=status_code, headers=response_headers, payload=None),
+                        None,
+                        "unread",
+                    )
+                if not encoded:
+                    # No content-encoding, so aiter_bytes yields identity bytes and
+                    # performs no decompression — bounding the chunks bounds peak
+                    # memory. An encoded body is deliberately never iterated (the
+                    # `async with` closes it without decoding).
+                    async for chunk in response.aiter_bytes():
+                        space = limit - len(body)
+                        if len(chunk) > space:
+                            body.extend(chunk[:space])
+                            truncated = True
+                            break
+                        body.extend(chunk)
+                        if body_limit is not None and len(body) >= limit:
+                            # The caller needs no more; waiting for the next chunk could block on an open stream.
+                            truncated = True
+                            break
         except TimeoutError as exc:
             msg = "the answer did not finish before the deadline"
             raise httpx2.ReadTimeout(msg) from exc
@@ -1056,7 +1063,7 @@ class _HttpTarget:
                 _strip_credentials(request, extra_headers)
             if self.credential_free:
                 _strip_client_defaults(request, self.client, self.url, headers)
-            async with asyncio.timeout(PROBE_TIMEOUT_S):
+            async with paced_timeout(PROBE_TIMEOUT_S):
                 answer = await self.client.send(
                     request, follow_redirects=False, stream=True, **_no_client_auth(anonymous)
                 )
@@ -1079,7 +1086,7 @@ class _HttpTarget:
         answered: httpx2.Response | None = None
         try:
             async with (
-                asyncio.timeout(wait_s),
+                paced_timeout(wait_s),
                 self.client.stream(
                     method,
                     self.url,
@@ -1613,7 +1620,7 @@ async def _traverse_cache_scope_surface(
     target_version: str,
     method: str,
     item_key: str,
-    deadline: float,
+    deadline: PacedDeadline,
     request_id_base: int,
 ) -> tuple[dict[str, Any], bool]:
     """Collect bounded wire-level cache scopes for one modern list surface."""
@@ -1622,12 +1629,12 @@ async def _traverse_cache_scope_surface(
     cache_scopes: list[Any] = []
     complete = False
     for page_number in range(PAGINATION_PROBE_MAX_PAGES):
-        remaining = max(deadline - time.monotonic(), 0)
+        remaining = deadline.remaining()
         if remaining == 0:
             raise TimeoutError
         params = {"cursor": cursor} if cursor is not None else None
-        response = await asyncio.wait_for(
-            target.post(
+        async with paced_timeout(remaining):
+            response = await target.post(
                 _request_body(
                     method,
                     request_id_base + page_number,
@@ -1635,9 +1642,7 @@ async def _traverse_cache_scope_surface(
                     params=params,
                 ),
                 _request_headers(target_version, method),
-            ),
-            timeout=remaining,
-        )
+            )
         result = response.result
         if result is None or not isinstance(result.get(item_key), list):
             if method == "resources/templates/list" and response.error_code == ERROR_METHOD_NOT_FOUND:
@@ -1708,20 +1713,20 @@ async def _probe_pagination_cache_scope(target: _ProbeTarget) -> ProbeResult:
             {"reason": "server declares no paginated list capabilities"},
         )
 
-    deadline = time.monotonic() + PAGINATION_PROBE_TIMEOUT_S
     observations: dict[str, dict[str, Any]] = {}
     incomplete = False
-    for surface_index, (surface, method, item_key) in enumerate(surfaces):
-        observation, surface_incomplete = await _traverse_cache_scope_surface(
-            target,
-            target_version=target_version,
-            method=method,
-            item_key=item_key,
-            deadline=deadline,
-            request_id_base=1900 + surface_index * PAGINATION_PROBE_MAX_PAGES,
-        )
-        observations[surface] = observation
-        incomplete = incomplete or surface_incomplete
+    with paced_deadline(PAGINATION_PROBE_TIMEOUT_S) as deadline:
+        for surface_index, (surface, method, item_key) in enumerate(surfaces):
+            observation, surface_incomplete = await _traverse_cache_scope_surface(
+                target,
+                target_version=target_version,
+                method=method,
+                item_key=item_key,
+                deadline=deadline,
+                request_id_base=1900 + surface_index * PAGINATION_PROBE_MAX_PAGES,
+            )
+            observations[surface] = observation
+            incomplete = incomplete or surface_incomplete
 
     paginated = {
         surface: observation
@@ -1772,54 +1777,52 @@ async def _collect_catalog_identities(
     identities: set[str] = set()
     seen_cursors: set[str] = set()
     cursor: str | None = None
-    deadline = time.monotonic() + PAGINATION_PROBE_TIMEOUT_S
-    identity_key = "uri" if item_key == "resources" else "name"
+    with paced_deadline(PAGINATION_PROBE_TIMEOUT_S) as deadline:
+        identity_key = "uri" if item_key == "resources" else "name"
 
-    for page_number in range(PAGINATION_PROBE_MAX_PAGES):
-        remaining = max(deadline - time.monotonic(), 0)
-        if remaining == 0:
-            raise TimeoutError
-        params = {"cursor": cursor} if cursor is not None else None
-        response = await asyncio.wait_for(
-            target.post(
-                _request_body(
-                    method,
-                    request_id_base + page_number,
-                    _modern_meta(target_version),
-                    params=params,
-                ),
-                _request_headers(target_version, method),
-            ),
-            timeout=remaining,
-        )
-        result = response.result
-        if result is None:
-            msg = f"{method} did not return a result object"
-            raise TypeError(msg)
-        if unfinished_pages is not None and result.get("resultType") != "complete":
-            unfinished_pages.append(page_number)
-        items = result.get(item_key)
-        if not isinstance(items, list):
-            msg = f"{method} did not return a {item_key} list"
-            raise TypeError(msg)
-        for item in items:
-            identity = item.get(identity_key) if isinstance(item, dict) else None
-            if not isinstance(identity, str) or not identity:
-                msg = f"{method} returned an item without a valid {identity_key}"
+        for page_number in range(PAGINATION_PROBE_MAX_PAGES):
+            remaining = deadline.remaining()
+            if remaining == 0:
+                raise TimeoutError
+            params = {"cursor": cursor} if cursor is not None else None
+            async with paced_timeout(remaining):
+                response = await target.post(
+                    _request_body(
+                        method,
+                        request_id_base + page_number,
+                        _modern_meta(target_version),
+                        params=params,
+                    ),
+                    _request_headers(target_version, method),
+                )
+            result = response.result
+            if result is None:
+                msg = f"{method} did not return a result object"
+                raise TypeError(msg)
+            if unfinished_pages is not None and result.get("resultType") != "complete":
+                unfinished_pages.append(page_number)
+            items = result.get(item_key)
+            if not isinstance(items, list):
+                msg = f"{method} did not return a {item_key} list"
+                raise TypeError(msg)
+            for item in items:
+                identity = item.get(identity_key) if isinstance(item, dict) else None
+                if not isinstance(identity, str) or not identity:
+                    msg = f"{method} returned an item without a valid {identity_key}"
+                    raise ValueError(msg)
+                identities.add(identity)
+
+            next_cursor = result.get("nextCursor")
+            if next_cursor is None:
+                return frozenset(identities)
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                msg = f"{method} returned an invalid or repeated cursor"
                 raise ValueError(msg)
-            identities.add(identity)
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
 
-        next_cursor = result.get("nextCursor")
-        if next_cursor is None:
-            return frozenset(identities)
-        if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
-            msg = f"{method} returned an invalid or repeated cursor"
-            raise ValueError(msg)
-        seen_cursors.add(next_cursor)
-        cursor = next_cursor
-
-    msg = f"{method} exceeded the {PAGINATION_PROBE_MAX_PAGES}-page safety bound"
-    raise ValueError(msg)
+        msg = f"{method} exceeded the {PAGINATION_PROBE_MAX_PAGES}-page safety bound"
+        raise ValueError(msg)
 
 
 async def _probe_catalog_connection_independence(
@@ -1846,6 +1849,7 @@ async def _probe_catalog_connection_independence(
             await asyncio.gather(first_task, second_task, return_exceptions=True)
             raise
 
+    discover_throttled: list[int] = []
     try:
         with _watch_throttling() as discover_throttled:
             first_discover, second_discover = await gather_pair(
@@ -1862,20 +1866,26 @@ async def _probe_catalog_connection_independence(
         if failures is not None:
             for probe_id in CATALOG_CONNECTION_PROBE_IDS:
                 failures.record(probe_id, exc)
-        return {
-            probe_id: ProbeResult(
-                probe_id,
-                ProbeOutcome.ERROR,
-                {"exception": type(exc).__name__, "reason": str(exc)},
-            )
-            for probe_id in CATALOG_CONNECTION_PROBE_IDS
-        }
+        return _unless_discovery_throttled(
+            discover_throttled,
+            {
+                probe_id: ProbeResult(
+                    probe_id,
+                    ProbeOutcome.ERROR,
+                    {"exception": type(exc).__name__, "reason": str(exc)},
+                )
+                for probe_id in CATALOG_CONNECTION_PROBE_IDS
+            },
+        )
     first_capabilities = first_discover.result.get("capabilities") if first_discover.result is not None else None
     second_capabilities = second_discover.result.get("capabilities") if second_discover.result is not None else None
     if not isinstance(first_capabilities, dict) or not isinstance(second_capabilities, dict):
-        return not_applicable_results(
-            "modern declared catalog capabilities were not observable on both connections",
-            CATALOG_CONNECTION_PROBE_IDS,
+        return _unless_discovery_throttled(
+            discover_throttled,
+            not_applicable_results(
+                "modern declared catalog capabilities were not observable on both connections",
+                CATALOG_CONNECTION_PROBE_IDS,
+            ),
         )
 
     async def compare(
@@ -1964,6 +1974,13 @@ async def _probe_catalog_connection_independence(
             failures.record_result(result)
         results.append(result)
     return {result.probe_id: result for result in results}
+
+
+def _unless_discovery_throttled(throttled: list[int], results: dict[str, ProbeResult]) -> dict[str, ProbeResult]:
+    """Return *results*, or throttled errors for every catalog connection probe when discovery was throttled."""
+    if not throttled:
+        return results
+    return {probe_id: throttled_result(probe_id, throttled[0]) for probe_id in CATALOG_CONNECTION_PROBE_IDS}
 
 
 async def _probe_unauthenticated(target: _HttpTarget) -> ProbeResult:
@@ -2211,7 +2228,7 @@ async def _get_json_anonymous(client: httpx2.AsyncClient, url: str) -> tuple[int
     _strip_credentials(request)
     response: httpx2.Response | None = None
     try:
-        async with asyncio.timeout(PROBE_TIMEOUT_S):
+        async with paced_timeout(PROBE_TIMEOUT_S):
             response = await send_within_origin(client, request, stream=True, auth=None)
             status = response.status_code
             _note_status(status)
@@ -3886,15 +3903,18 @@ async def run_all_probes(
     failures = _ProbeFailureLog(url)
 
     async def run_one(probe_id: str, http_client: httpx2.AsyncClient, auth_challenge: str | None = None) -> ProbeResult:
+        throttled: list[int] = []
         try:
             with _watch_throttling() as throttled:
-                async with asyncio.timeout(PROBE_RUN_DEADLINE_S):
+                async with paced_timeout(PROBE_RUN_DEADLINE_S):
                     result = await _HTTP_PROBES[probe_id](
                         _HttpTarget(http_client, url, auth_challenge, injected=client is not None)
                     )
         except Exception as e:  # noqa: BLE001 — a probe failure is data, never an audit abort
             failures.record(probe_id, e)
-            return ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": type(e).__name__})
+            return _unless_throttled(
+                ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": type(e).__name__}), throttled
+            )
         result = _unless_throttled(result, throttled)
         failures.record_result(result)
         return result

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 from pathlib import Path
 import ssl
 import sys
@@ -398,7 +399,7 @@ class TestHandshakeVerificationIsSerialized:
 
 def _capture_client(monkeypatch: pytest.MonkeyPatch) -> dict:
     seen: dict = {}
-    monkeypatch.setattr(httpx2, "AsyncClient", lambda **kw: seen.update(kw) or "client")
+    monkeypatch.setattr(tls, "_PacedAsyncClient", lambda **kw: seen.update(kw) or "client")
     return seen
 
 
@@ -418,7 +419,7 @@ class TestAsyncClientFactory:
     def test_each_client_gets_its_own_context(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "platform", "linux")
         seen: list[dict] = []
-        monkeypatch.setattr(httpx2, "AsyncClient", lambda **kw: seen.append(kw) or "client")
+        monkeypatch.setattr(tls, "_PacedAsyncClient", lambda **kw: seen.append(kw) or "client")
 
         tls.async_client()
         tls.async_client()
@@ -660,3 +661,46 @@ class TestEveryClientUsesTheFactory:
     @pytest.mark.parametrize("snippet", ["async_client(timeout=1)", "tls.async_client()", "httpx2.Client()"])
     def test_guard_accepts_the_factory(self, snippet: str):
         assert direct_async_client_calls(snippet) == []
+
+
+async def test_a_throttled_answer_is_handed_on_without_its_body() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        status = 429 if request.url.path == "/limited" else 200
+        headers = {"content-type": "application/json", "retry-after": "60"}
+        return httpx2.Response(status, headers=headers, content=b'{"error": "slow down"}')
+
+    async with tls.async_client(transport=httpx2.MockTransport(handler)) as client:
+        throttled = await client.post("https://example.com/limited", json={})
+        answered = await client.post("https://example.com/ok", json={})
+
+    assert throttled.status_code == 429
+    assert throttled.content == b""
+    assert "content-type" not in throttled.headers
+    assert throttled.headers["retry-after"] == "60"
+    assert answered.content == b'{"error": "slow down"}'
+
+
+async def test_a_throttled_answer_with_a_stalled_body_is_retried_without_reading_it(use_pacer) -> None:
+    from mcpscore import pacing
+
+    use_pacer(pacing.ThrottlePacer())
+    attempts: list[int] = []
+
+    class Stalled(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep(3600)
+            yield b""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        attempts.append(1)
+        if len(attempts) == 1:
+            return httpx2.Response(429, headers={"retry-after": "0"}, stream=Stalled())
+        return httpx2.Response(200, content=b"ok")
+
+    async with tls.async_client(transport=httpx2.MockTransport(handler)) as client:
+        async with asyncio.timeout(5):
+            response = await client.post("https://example.com/mcp", json={})
+
+    assert response.status_code == 200
+    assert response.content == b"ok"
+    assert len(attempts) == 2

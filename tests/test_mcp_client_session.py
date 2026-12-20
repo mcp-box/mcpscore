@@ -3,6 +3,7 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx2
 from mcp import InitializeResult, ListPromptsResult, ListResourcesResult, ListToolsResult
 from mcp.shared.exceptions import MCPError
 from mcp_types import (
@@ -15,7 +16,7 @@ from mcp_types import (
 )
 import pytest
 
-from mcpscore.mcp_client import ERROR_NO_ACTIVE_SESSION, MCPClient
+from mcpscore.mcp_client import ERROR_NO_ACTIVE_SESSION, MCPClient, RawResult
 from mcpscore.probes import (
     ERROR_INVALID_PARAMS,
     ERROR_METHOD_NOT_FOUND,
@@ -113,6 +114,32 @@ class TestMCPClientSessionOperations:
         assert results[PROBE_RESOURCES_INVALID_CURSOR].details["error_code"] == INTERNAL_ERROR
         assert results[PROBE_RESOURCE_TEMPLATES_INVALID_CURSOR].outcome is ProbeOutcome.ERROR
         assert results[PROBE_RESOURCE_TEMPLATES_INVALID_CURSOR].details["exception"] == "RuntimeError"
+
+    async def test_an_invalid_cursor_probe_timing_out_after_a_429_is_throttled(
+        self, mock_connected_client, monkeypatch
+    ):
+        monkeypatch.setattr("mcpscore.mcp_client.INVALID_CURSOR_PROBE_TIMEOUT_S", 0.05)
+
+        async def refused_then_stalled(**_kwargs):
+            mock_connected_client._refused_calls[("tools/list", None)] = 429
+            await asyncio.sleep(5)
+
+        async def stalled(**_kwargs):
+            await asyncio.sleep(5)
+
+        mock_connected_client.session.list_tools.side_effect = refused_then_stalled
+        mock_connected_client.session.list_resources.side_effect = stalled
+
+        results = await asyncio.wait_for(
+            mock_connected_client.probe_invalid_cursors(
+                {"tools": PROBE_TOOLS_INVALID_CURSOR, "resources": PROBE_RESOURCES_INVALID_CURSOR}
+            ),
+            timeout=2,
+        )
+
+        assert results[PROBE_TOOLS_INVALID_CURSOR].outcome is ProbeOutcome.ERROR
+        assert results[PROBE_TOOLS_INVALID_CURSOR].details["http_status"] == 429
+        assert results[PROBE_RESOURCES_INVALID_CURSOR].details == {"exception": "TimeoutError"}
 
     async def test_invalid_cursor_probes_without_session_are_not_applicable(self, mcp_client):
         results = await mcp_client.probe_invalid_cursors({"tools": PROBE_TOOLS_INVALID_CURSOR})
@@ -484,6 +511,81 @@ class TestMCPClientSessionOperations:
         assert result is None
         assert mock_connected_client.incomplete_listings == {"tools"}
         assert mock_connected_client.session.list_tools.await_count == 0
+
+    async def test_a_silent_page_is_bounded_by_the_request_timeout(self, mock_connected_client, monkeypatch, caplog):
+        """The SDK deadline is widened by the pacing budget, so each page keeps its own unpaced bound."""
+        monkeypatch.setattr("mcpscore.mcp_client.REQUEST_TIMEOUT_S", 0.05)
+
+        async def silent(**_kwargs):
+            await asyncio.sleep(5)
+
+        mock_connected_client.session.list_tools.side_effect = silent
+
+        result = await asyncio.wait_for(mock_connected_client.list_tools(), timeout=2)
+
+        assert result is None
+        assert mock_connected_client.listing_errors["tools"]["outcome"] == "timeout"
+        assert "did not answer within" in caplog.text
+
+    async def test_a_page_deadline_after_a_throttled_answer_keeps_its_status(self, mock_connected_client, monkeypatch):
+        monkeypatch.setattr("mcpscore.mcp_client.REQUEST_TIMEOUT_S", 0.05)
+
+        async def refused_then_stalled(**_kwargs):
+            mock_connected_client._refused_calls[("tools/list", None)] = 429
+            await asyncio.sleep(5)
+
+        mock_connected_client.session.list_tools.side_effect = refused_then_stalled
+
+        assert await asyncio.wait_for(mock_connected_client.list_tools(), timeout=2) is None
+        assert mock_connected_client.listing_errors["tools"]["http_status"] == 429
+
+    async def test_a_silent_skills_call_leaves_time_for_the_unknown_skill_check(
+        self, mock_connected_client, monkeypatch, use_pacer
+    ):
+        from mcpscore import pacing
+        from mcpscore.skills import collect_skills
+
+        use_pacer(pacing.ThrottlePacer())
+        monkeypatch.setattr("mcpscore.mcp_client.REQUEST_TIMEOUT_S", 0.05)
+        monkeypatch.setattr("mcpscore.skills.COLLECTION_TIMEOUT_S", 0.5)
+        skill = "skill://demo/SKILL.md"
+        gets: list[str] = []
+
+        async def send_request(request, _result_type, **_kwargs):
+            if request.method == "skills/list":
+                return RawResult.model_validate({"skills": [{"uri": skill, "name": "demo"}]})
+            if request.method == "skills/get":
+                gets.append(request.params["uri"])
+                if request.params["uri"] == skill:
+                    await asyncio.sleep(5)
+            return RawResult.model_validate({})
+
+        mock_connected_client.session.send_request.side_effect = send_request
+
+        evidence = await asyncio.wait_for(collect_skills(mock_connected_client, {}), timeout=3)
+
+        assert len(gets) == 2
+        assert evidence.unknown_get is not None
+        assert evidence.gets[0].error == {"outcome": "timeout"}
+
+    async def test_a_rate_limit_pause_does_not_spend_the_listing_budget(
+        self, mock_connected_client, monkeypatch, use_pacer
+    ):
+        from mcpscore import pacing
+
+        monkeypatch.setattr("mcpscore.mcp_client.LISTING_TIMEOUT_S", 0.2)
+        monkeypatch.setattr("mcpscore.mcp_client.REQUEST_TIMEOUT_S", 0.2)
+        pacer = use_pacer(pacing.ThrottlePacer())
+
+        async def page_answered_after_a_pause(**_kwargs):
+            pacer.schedule(httpx2.Response(429, headers={"Retry-After": "1"}), attempt=1)
+            await pacer.wait_turn()
+            return ListToolsResult(tools=[])
+
+        mock_connected_client.session.list_tools.side_effect = page_answered_after_a_pause
+
+        assert await mock_connected_client.list_tools() == []
+        assert "tools" not in mock_connected_client.listing_errors
 
     async def test_sdk_request_timeout_is_reported_as_a_timeout(self, mock_connected_client, caplog):
         """The SDK's own deadline is the common stall, and must not read as a crash.

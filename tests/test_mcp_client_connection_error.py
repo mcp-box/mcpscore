@@ -369,11 +369,12 @@ class TestAuthGatedHttpFallback:
         """Recovery is best-effort: a network error yields None, not an exception."""
         client = MCPClient()
 
-        with patch("mcpscore.mcp_client.httpx2.AsyncClient") as mock_cls:
+        with patch("mcpscore.tls._PacedAsyncClient") as mock_cls:
             mock_cls.return_value.__aenter__.side_effect = httpx2.ConnectError("refused")
             response = await client._recover_http_response("https://unreachable.example/mcp")
 
         assert response is None
+        assert mock_cls.called
 
 
 def _redirect_error(
