@@ -115,6 +115,32 @@ class TestMCPClientSessionOperations:
         assert results[PROBE_RESOURCE_TEMPLATES_INVALID_CURSOR].outcome is ProbeOutcome.ERROR
         assert results[PROBE_RESOURCE_TEMPLATES_INVALID_CURSOR].details["exception"] == "RuntimeError"
 
+    async def test_an_invalid_cursor_probe_timing_out_after_a_429_is_throttled(
+        self, mock_connected_client, monkeypatch
+    ):
+        monkeypatch.setattr("mcpscore.mcp_client.INVALID_CURSOR_PROBE_TIMEOUT_S", 0.05)
+
+        async def refused_then_stalled(**_kwargs):
+            mock_connected_client._refused_calls[("tools/list", None)] = 429
+            await asyncio.sleep(5)
+
+        async def stalled(**_kwargs):
+            await asyncio.sleep(5)
+
+        mock_connected_client.session.list_tools.side_effect = refused_then_stalled
+        mock_connected_client.session.list_resources.side_effect = stalled
+
+        results = await asyncio.wait_for(
+            mock_connected_client.probe_invalid_cursors(
+                {"tools": PROBE_TOOLS_INVALID_CURSOR, "resources": PROBE_RESOURCES_INVALID_CURSOR}
+            ),
+            timeout=2,
+        )
+
+        assert results[PROBE_TOOLS_INVALID_CURSOR].outcome is ProbeOutcome.ERROR
+        assert results[PROBE_TOOLS_INVALID_CURSOR].details["http_status"] == 429
+        assert results[PROBE_RESOURCES_INVALID_CURSOR].details == {"exception": "TimeoutError"}
+
     async def test_invalid_cursor_probes_without_session_are_not_applicable(self, mcp_client):
         results = await mcp_client.probe_invalid_cursors({"tools": PROBE_TOOLS_INVALID_CURSOR})
 

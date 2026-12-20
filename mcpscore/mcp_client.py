@@ -1554,6 +1554,10 @@ class MCPClient:
                     )
                 outcome = ProbeOutcome.SUPPORTED if exc.code == ERROR_INVALID_PARAMS else ProbeOutcome.UNSUPPORTED
                 return ProbeResult(probe_id, outcome, {"error_code": exc.code})
+            except TimeoutError:
+                if (status := self._throttled_before_timeout(_LISTING_METHODS[listing_name])) is not None:
+                    return throttled_result(probe_id, status)
+                return ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": "TimeoutError"})
             except Exception as exc:  # noqa: BLE001 — probes never abort an audit
                 return ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": type(exc).__name__})
             return ProbeResult(probe_id, ProbeOutcome.UNSUPPORTED, {"error_code": None, "response_kind": "page"})
@@ -1625,6 +1629,11 @@ class MCPClient:
             self._initialize_status = response.status_code
         if response.status_code >= 400:
             self._refused_calls[key] = response.status_code
+
+    def _throttled_before_timeout(self, method: str) -> int | None:
+        """Return the throttled status a listing call recorded before its deadline fired, None if it recorded none."""
+        status = self._refused_calls.pop((method, None), None)
+        return status if status in THROTTLED_STATUSES else None
 
     def _with_http_status(self, exc: MCPError, method: str, params: Any) -> MCPError:
         """Attach the HTTP error status of the failed call, if it got one, to its error.
@@ -1708,11 +1717,15 @@ class MCPClient:
                 if isinstance(exc, MCPError):
                     # Before the timeout check: an answer that came with an HTTP status was never a timeout.
                     exc = self._with_http_status(exc, _LISTING_METHODS[listing_name], None)
-                throttled_status = self._refused_calls.pop(unread_key, None) if isinstance(exc, TimeoutError) else None
+                throttled_status = (
+                    self._throttled_before_timeout(_LISTING_METHODS[listing_name])
+                    if isinstance(exc, TimeoutError)
+                    else None
+                )
                 if isinstance(exc, ValidationError):
                     error.update(validation_diagnostics(exc))
                     logger.warning("Invalid %s catalog response; see collection diagnostics", listing_name)
-                elif throttled_status in THROTTLED_STATUSES:
+                elif throttled_status is not None:
                     # The deadline fired after the server's refusal arrived: report the refusal, not silence.
                     error.update(outcome="timeout", http_status=throttled_status)
                     logger.warning(
