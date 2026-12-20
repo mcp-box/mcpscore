@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 from pathlib import Path
 import ssl
 import sys
@@ -677,3 +678,29 @@ async def test_a_throttled_answer_is_handed_on_without_its_body() -> None:
     assert "content-type" not in throttled.headers
     assert throttled.headers["retry-after"] == "60"
     assert answered.content == b'{"error": "slow down"}'
+
+
+async def test_a_throttled_answer_with_a_stalled_body_is_retried_without_reading_it(use_pacer) -> None:
+    from mcpscore import pacing
+
+    use_pacer(pacing.ThrottlePacer())
+    attempts: list[int] = []
+
+    class Stalled(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep(3600)
+            yield b""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        attempts.append(1)
+        if len(attempts) == 1:
+            return httpx2.Response(429, headers={"retry-after": "0"}, stream=Stalled())
+        return httpx2.Response(200, content=b"ok")
+
+    async with tls.async_client(transport=httpx2.MockTransport(handler)) as client:
+        async with asyncio.timeout(5):
+            response = await client.post("https://example.com/mcp", json={})
+
+    assert response.status_code == 200
+    assert response.content == b"ok"
+    assert len(attempts) == 2

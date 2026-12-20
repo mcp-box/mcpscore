@@ -245,17 +245,26 @@ class _PacedAsyncClient(httpx2.AsyncClient):
         auth: Any = httpx2.USE_CLIENT_DEFAULT,
         follow_redirects: Any = httpx2.USE_CLIENT_DEFAULT,
     ) -> httpx2.Response:
-        """Send *request*, retrying a throttled answer through the current pacer."""
+        """Send *request*, retrying a throttled answer through the current pacer.
+
+        Every attempt is streamed, so a throttled answer is judged on its status before any of its body is read.
+        """
         parent_send = super().send
 
         async def once() -> httpx2.Response:
-            return await parent_send(request, stream=stream, auth=auth, follow_redirects=follow_redirects)
+            return await parent_send(request, stream=True, auth=auth, follow_redirects=follow_redirects)
 
         async def close(response: httpx2.Response) -> None:
             await response.aclose()
 
         response = await paced_send(once, close, retry=not _calls_a_tool(request))
         if response.status_code not in THROTTLED_STATUSES:
+            if not stream:
+                try:
+                    await response.aread()
+                except BaseException:
+                    await response.aclose()
+                    raise
             return response
         # A throttled answer reports its status alone; reading a stalled body would hold the call past its deadline.
         await response.aclose()
