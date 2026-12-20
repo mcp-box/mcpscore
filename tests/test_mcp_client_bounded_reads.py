@@ -233,6 +233,17 @@ def test_capability_rule_skips_a_first_page_that_was_not_read() -> None:
     assert CapabilityToolsPresentRule().skip_reason(audit_data) is None
 
 
+@pytest.mark.parametrize("status", [408, 429, 503])
+def test_capability_rule_skips_a_throttled_first_page(status: int) -> None:
+    audit_data = AuditData()
+    audit_data.listings_attempted = frozenset({"tools"})
+    audit_data.listing_errors = {"tools": {"outcome": "rpc_error", "http_status": status, "page_index": 0}}
+    assert CapabilityToolsPresentRule().skip_reason(audit_data) == SKIP_REASON_INSUFFICIENT_DATA
+
+    audit_data.listing_errors = {"tools": {"outcome": "rpc_error", "http_status": 500, "page_index": 0}}
+    assert CapabilityToolsPresentRule().skip_reason(audit_data) is None
+
+
 async def test_oversized_invalid_cursor_answer_is_a_probe_error() -> None:
     def answer(body: dict[str, Any]) -> httpx2.Response | None:
         if body.get("method") == "tools/list" and (body.get("params") or {}).get("cursor"):

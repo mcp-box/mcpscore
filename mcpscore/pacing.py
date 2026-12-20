@@ -112,7 +112,7 @@ class ThrottlePacer:
 
     def schedule(self, response: httpx2.Response, attempt: int) -> bool:
         """Pause for a throttled *response* and say whether to retry, or False to hand it back to the caller."""
-        if self._exhausted or response.status_code not in THROTTLED_STATUSES or attempt >= MAX_ATTEMPTS:
+        if self._exhausted or response.status_code not in THROTTLED_STATUSES:
             return False
         wait = wait_hint(response, self._wall_clock())
         if wait is None:
@@ -140,7 +140,8 @@ class ThrottlePacer:
             self._paused_until = until
             for extend in list(self._deadlines):
                 extend(extension)
-        return True
+        # The last attempt's pause still holds back the requests after it.
+        return attempt < MAX_ATTEMPTS
 
 
 _current_pacer: ContextVar[ThrottlePacer | None] = ContextVar("_current_pacer", default=None)

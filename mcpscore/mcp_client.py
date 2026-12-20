@@ -1708,9 +1708,19 @@ class MCPClient:
                 if isinstance(exc, MCPError):
                     # Before the timeout check: an answer that came with an HTTP status was never a timeout.
                     exc = self._with_http_status(exc, _LISTING_METHODS[listing_name], None)
+                throttled_status = self._refused_calls.pop(unread_key, None) if isinstance(exc, TimeoutError) else None
                 if isinstance(exc, ValidationError):
                     error.update(validation_diagnostics(exc))
                     logger.warning("Invalid %s catalog response; see collection diagnostics", listing_name)
+                elif throttled_status in THROTTLED_STATUSES:
+                    # The deadline fired after the server's refusal arrived: report the refusal, not silence.
+                    error.update(outcome="timeout", http_status=throttled_status)
+                    logger.warning(
+                        "Stopped listing %s: the server answered HTTP %d (%d page(s) collected)",
+                        listing_name,
+                        throttled_status,
+                        page_number,
+                    )
                 elif isinstance(exc, TimeoutError) and page_bound < REQUEST_TIMEOUT_S:
                     error["outcome"] = "timeout"
                     # Our clamp: the server kept answering, but the total budget

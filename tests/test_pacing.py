@@ -141,6 +141,12 @@ class TestSchedule:
         pacer = _pacer(FakeClock())
         assert not pacer.schedule(_response(429, **{"Retry-After": "0"}), attempt=MAX_ATTEMPTS)
 
+    def test_the_last_attempt_still_pauses_the_requests_after_it(self) -> None:
+        clock = FakeClock()
+        pacer = _pacer(clock)
+        assert not pacer.schedule(_response(429, **{"Retry-After": "5"}), attempt=MAX_ATTEMPTS)
+        assert pacer.pause_left() == 5
+
 
 class TestPacedSend:
     async def test_without_a_pacer_the_answer_is_returned_as_is(self) -> None:

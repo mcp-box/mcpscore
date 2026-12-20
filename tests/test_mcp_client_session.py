@@ -501,6 +501,18 @@ class TestMCPClientSessionOperations:
         assert mock_connected_client.listing_errors["tools"]["outcome"] == "timeout"
         assert "did not answer within" in caplog.text
 
+    async def test_a_page_deadline_after_a_throttled_answer_keeps_its_status(self, mock_connected_client, monkeypatch):
+        monkeypatch.setattr("mcpscore.mcp_client.REQUEST_TIMEOUT_S", 0.05)
+
+        async def refused_then_stalled(**_kwargs):
+            mock_connected_client._refused_calls[("tools/list", None)] = 429
+            await asyncio.sleep(5)
+
+        mock_connected_client.session.list_tools.side_effect = refused_then_stalled
+
+        assert await asyncio.wait_for(mock_connected_client.list_tools(), timeout=2) is None
+        assert mock_connected_client.listing_errors["tools"]["http_status"] == 429
+
     async def test_a_rate_limit_pause_does_not_spend_the_listing_budget(
         self, mock_connected_client, monkeypatch, use_pacer
     ):
