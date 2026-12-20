@@ -1349,7 +1349,10 @@ class MCPClient:
                 # and ignores this client's setting (mcp 2.2.0, #3397).
                 headers=self.headers,
                 limits=httpx2.Limits(max_connections=100, max_keepalive_connections=20),
-                event_hooks={"response": [self._cap_answer]},
+                event_hooks={
+                    "request": [self._forget_refused_call],
+                    "response": [self._record_refused_call, self._cap_answer],
+                },
             )
 
             # Establish connection using MCP SDK's sse_client
