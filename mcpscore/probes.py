@@ -59,7 +59,7 @@ from mcp_types import JSONRPCRequest
 from pydantic import TypeAdapter
 
 from mcpscore.credential_challenge import is_credential_challenge
-from mcpscore.pacing import PacedDeadline, paced_deadline, paced_timeout
+from mcpscore.pacing import PacedDeadline, paced_deadline, paced_timeout, watch_interrupted_throttling
 from mcpscore.redirects import REDIRECT_STATUSES, send_within_origin
 from mcpscore.report_evidence import report_evidence
 from mcpscore.skills import HTTPRefusedCallError
@@ -698,7 +698,8 @@ def _watch_throttling() -> Generator[list[int]]:
     answers: list[int] = []
     token = _throttled_answers.set(answers)
     try:
-        yield answers
+        with watch_interrupted_throttling(answers):
+            yield answers
     finally:
         _throttled_answers.reset(token)
 

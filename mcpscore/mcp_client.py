@@ -35,6 +35,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 from mcp.types import Implementation
 from mcp_types import (
+    INTERNAL_ERROR,
     ListResourceTemplatesResult,
     PaginatedRequestParams,
     Prompt,
@@ -49,7 +50,7 @@ from .apps import UI_EXTENSION, UI_EXTENSION_SETTINGS
 from .credential_challenge import challenge_summary, is_credential_challenge, redact_values
 from .diagnostics import validation_diagnostics
 from .enums import ConnectionErrorReason, MCPTransportType
-from .pacing import PacedDeadline, paced_deadline, paced_timeout, paced_wait_budget, paced_wait_for
+from .pacing import PacedDeadline, is_retry, paced_deadline, paced_timeout, paced_wait_budget, paced_wait_for
 from .probes import (
     CLIENT_NAME,
     ERROR_INVALID_PARAMS,
@@ -1585,6 +1586,8 @@ class MCPClient:
                 result = await self.session.send_request(RawRequest(method=method, params=params), RawResult)
         except MCPError as exc:
             raise self._with_http_status(exc, method, params) from exc
+        except TimeoutError:
+            raise self._throttled_timeout(method, params) from None
         return dict(result.model_extra or {})
 
     @staticmethod
@@ -1605,8 +1608,8 @@ class MCPClient:
         return None
 
     async def _forget_refused_call(self, request: httpx2.Request) -> None:
-        """Drop an earlier attempt's status when the same call is sent again."""
-        if (key := await self._request_key(request)) is not None:
+        """Drop an earlier call's status when the same call is sent again; a retry keeps it until answered."""
+        if not is_retry(request) and (key := await self._request_key(request)) is not None:
             self._refused_calls.pop(key, None)
             self._unread_calls.discard(key)
 
@@ -1635,11 +1638,19 @@ class MCPClient:
             self._initialize_status = response.status_code
         if response.status_code >= 400:
             self._refused_calls[key] = response.status_code
+        else:
+            self._refused_calls.pop(key, None)
 
-    def _throttled_before_timeout(self, method: str) -> int | None:
-        """Return the throttled status a listing call recorded before its deadline fired, None if it recorded none."""
-        status = self._refused_calls.pop((method, None), None)
+    def _throttled_before_timeout(self, method: str, params: Any = None) -> int | None:
+        """Return the throttled status a call recorded before its deadline fired, None if it recorded none."""
+        status = self._refused_calls.pop(_call_key(method, params), None)
         return status if status in THROTTLED_STATUSES else None
+
+    def _throttled_timeout(self, method: str, params: Any) -> Exception:
+        """Return the error for a call whose deadline fired: its throttled status if it had one, else a timeout."""
+        if (status := self._throttled_before_timeout(method, params)) is None:
+            return TimeoutError()
+        return HTTPRefusedCallError(MCPError(INTERNAL_ERROR, "Server returned an error response"), status)
 
     def _with_http_status(self, exc: MCPError, method: str, params: Any) -> MCPError:
         """Attach the HTTP error status of the failed call, if it got one, to its error.
@@ -1666,6 +1677,8 @@ class MCPClient:
                 result = await self.session.read_resource(uri)
         except MCPError as exc:
             raise self._with_http_status(exc, "resources/read", {"uri": uri}) from exc
+        except TimeoutError:
+            raise self._throttled_timeout("resources/read", {"uri": uri}) from None
         return [item.model_dump(by_alias=True, mode="json", exclude_none=True) for item in result.contents]
 
     async def _list_all_pages(

@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2
 from httpx2._utils import get_environment_proxies  # the helper httpx2 itself maps env proxies with
 
-from .pacing import paced_send
+from .pacing import mark_retry, paced_send
 from .throttling import THROTTLED_STATUSES
 
 if TYPE_CHECKING:
@@ -250,8 +250,13 @@ class _PacedAsyncClient(httpx2.AsyncClient):
         Every attempt is streamed, so a throttled answer is judged on its status before any of its body is read.
         """
         parent_send = super().send
+        sent = False
 
         async def once() -> httpx2.Response:
+            nonlocal sent
+            if sent:
+                mark_retry(request)
+            sent = True
             return await parent_send(request, stream=True, auth=auth, follow_redirects=follow_redirects)
 
         async def close(response: httpx2.Response) -> None:

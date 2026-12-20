@@ -184,6 +184,59 @@ async def test_a_throttled_answer_whose_body_stalls_still_reports_its_status() -
         await client.cleanup()
 
 
+def _throttled_then_silent(method: str) -> httpx2.MockTransport:
+    """Answer *method* with a 429 naming no wait, then never answer its retry; serve the handshake otherwise."""
+    attempts: list[int] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return httpx2.Response(405)
+        body = json.loads(request.content)
+        if body.get("method") == method:
+            attempts.append(1)
+            if len(attempts) == 1:
+                return httpx2.Response(429, headers={"retry-after": "0"})
+            await asyncio.sleep(3600)
+        if body.get("method") == "initialize":
+            return _initialize_result(body)
+        if "id" not in body:
+            return httpx2.Response(202)
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {}})
+
+    return httpx2.MockTransport(handler)
+
+
+async def test_a_listing_retry_cut_off_by_its_deadline_keeps_the_429(monkeypatch, use_pacer) -> None:
+    from mcpscore import pacing
+
+    use_pacer(pacing.ThrottlePacer())
+    monkeypatch.setattr(mcp_client, "REQUEST_TIMEOUT_S", 0.2)
+    client, connected = await _connect(_throttled_then_silent("tools/list"))
+    try:
+        assert connected
+        async with asyncio.timeout(DEADLINE_S):
+            assert await client.list_tools() is None
+        assert client.listing_errors["tools"]["http_status"] == 429
+    finally:
+        await client.cleanup()
+
+
+async def test_an_extension_call_retry_cut_off_by_its_deadline_keeps_the_429(monkeypatch, use_pacer) -> None:
+    from mcpscore import pacing
+
+    use_pacer(pacing.ThrottlePacer())
+    monkeypatch.setattr(mcp_client, "REQUEST_TIMEOUT_S", 0.2)
+    client, connected = await _connect(_throttled_then_silent("skills/get"))
+    try:
+        assert connected
+        with pytest.raises(HTTPRefusedCallError) as caught:
+            async with asyncio.timeout(DEADLINE_S):
+                await client.request_raw("skills/get", {"uri": "skill://demo/SKILL.md"})
+        assert caught.value.http_status == 429
+    finally:
+        await client.cleanup()
+
+
 async def test_oversized_resource_read_is_unobserved() -> None:
     def answer(body: dict[str, Any]) -> httpx2.Response | None:
         return _answer(_Body(_endless)) if body.get("method") == "resources/read" else None

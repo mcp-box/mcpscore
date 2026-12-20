@@ -420,3 +420,42 @@ async def test_without_pacing_the_same_server_leaves_probes_unjudged() -> None:
 
     assert ProbeOutcome.ERROR in outcomes.values()
     assert clock.sleeps == []
+
+
+async def test_a_retry_cut_off_by_its_deadline_reports_the_throttled_answer(use_pacer) -> None:
+    from mcpscore.probes import _watch_throttling
+
+    use_pacer(ThrottlePacer())
+    attempts: list[int] = []
+
+    async def handler(_request: httpx2.Request) -> httpx2.Response:
+        attempts.append(1)
+        if len(attempts) == 1:
+            return httpx2.Response(429, headers={"retry-after": "0"})
+        await asyncio.sleep(3600)
+        return httpx2.Response(200)
+
+    with _watch_throttling() as answers:
+        async with async_client(transport=httpx2.MockTransport(handler)) as client:
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.2):
+                    await client.post(URL, json={})
+
+    assert len(attempts) == 2
+    assert answers == [429]
+
+
+async def test_a_retry_that_is_answered_reports_nothing(use_pacer) -> None:
+    from mcpscore.probes import _watch_throttling
+
+    use_pacer(ThrottlePacer())
+    statuses = iter([429, 200])
+
+    def handler(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(next(statuses), headers={"retry-after": "0"})
+
+    with _watch_throttling() as answers:
+        async with async_client(transport=httpx2.MockTransport(handler)) as client:
+            assert (await client.post(URL, json={})).status_code == 200
+
+    assert answers == []

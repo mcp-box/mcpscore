@@ -146,6 +146,26 @@ class ThrottlePacer:
 
 _current_pacer: ContextVar[ThrottlePacer | None] = ContextVar("_current_pacer", default=None)
 
+_interrupted_throttling: ContextVar[list[int] | None] = ContextVar("_interrupted_throttling", default=None)
+"""Where a request cut off after a throttled answer records that answer's status; None when nobody watches."""
+
+_RETRY_EXTENSION = "mcpscore.throttle_retry"
+
+
+@contextmanager
+def watch_interrupted_throttling(answers: list[int]) -> Generator[None]:
+    """Append to *answers* the throttled status of each request in the block cut off before its retry answered."""
+    token = _interrupted_throttling.set(answers)
+    try:
+        yield
+    finally:
+        _interrupted_throttling.reset(token)
+
+
+def mark_retry(request: httpx2.Request) -> None:
+    """Mark *request* as sent again after a throttled answer, for hooks that tell a retry from a new call."""
+    request.extensions[_RETRY_EXTENSION] = True
+
 
 @asynccontextmanager
 async def paced_timeout(seconds: float | None) -> AsyncGenerator[asyncio.Timeout]:
@@ -241,11 +261,24 @@ async def paced_send(
     if pacer is None:
         return await send()
     attempt = 1
-    while True:
-        await pacer.wait_turn()
-        response = await send()
-        # Scheduled even when not retried, so the shared pause still holds back the requests after it.
-        if not pacer.schedule(response, attempt) or not retry:
-            return response
-        await close(response)
-        attempt += 1
+    throttled: int | None = None
+    try:
+        while True:
+            await pacer.wait_turn()
+            response = await send()
+            # Scheduled even when not retried, so the shared pause still holds back the requests after it.
+            if not pacer.schedule(response, attempt) or not retry:
+                return response
+            throttled = response.status_code
+            await close(response)
+            attempt += 1
+    except BaseException:
+        # Cut off while waiting to retry or retrying: the last answer the server gave was throttled.
+        if throttled is not None and (answers := _interrupted_throttling.get()) is not None:
+            answers.append(throttled)
+        raise
+
+
+def is_retry(request: httpx2.Request) -> bool:
+    """Say whether *request* is being sent again after a throttled answer."""
+    return bool(request.extensions.get(_RETRY_EXTENSION))
