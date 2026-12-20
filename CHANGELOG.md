@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.37.0] - 2026-12-20
+
+mcpscore now waits and retries when a server rate-limits the audit, so a
+server whose limit lets the audit finish within 150 seconds of waiting gets
+the score it would get without a limit.
+An audit that rate limiting still cut short says so in a new `throttled`
+report field, and `--fail-under` refuses it. Scores of servers without a
+rate limit are unchanged.
+
 ### Added
 
 - When a server rate-limits the audit (HTTP 429, or 408/503 with a wait it
@@ -25,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The MCP Python SDK is upgraded to `mcp` 2.4.0 (from 2.3.0). Scores are
   unchanged.
+- Dependencies refreshed: markdown-it-py 4.4.0, opentelemetry-api 1.46.2,
+  python-multipart 0.0.37, PyYAML 6.0.5, sse-starlette 4.0.1, starlette
+  1.11.2 and uvicorn 0.58.0. `mcp==2.4.0` is the latest SDK.
 
 ### Fixed
 
@@ -2887,7 +2899,8 @@ declared is graded.
 - Transport rule: SSE transport support detection.
 - Tools rules: unique names and valid name format checks.
 
-[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.36.0...HEAD
+[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.37.0...HEAD
+[1.37.0]: https://github.com/mcp-box/mcpscore/compare/v1.36.0...v1.37.0
 [1.36.0]: https://github.com/mcp-box/mcpscore/compare/v1.35.0...v1.36.0
 [1.35.0]: https://github.com/mcp-box/mcpscore/compare/v1.34.1...v1.35.0
 [1.34.1]: https://github.com/mcp-box/mcpscore/compare/v1.34.0...v1.34.1
