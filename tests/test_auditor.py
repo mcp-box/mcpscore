@@ -982,6 +982,24 @@ def test_fresh_auditor_report_before_any_audit():
 class TestThrottledReport:
     """The report says, at the top, what the server's throttling left unobserved."""
 
+    async def test_counts_requests_cut_off_while_retrying(self, use_pacer) -> None:
+        from mcpscore import pacing
+
+        pacer = use_pacer(pacing.ThrottlePacer())
+        auditor = MCPAuditor()
+        assert auditor.throttled_report() is None
+
+        pacer.note_interrupted(429)
+        pacer.note_interrupted(503)
+
+        assert auditor.throttled_report() == {
+            "probes": 0,
+            "listings": [],
+            "calls": 0,
+            "interrupted": 2,
+            "statuses": [429, 503],
+        }
+
     def test_counts_throttled_probes_and_listings_with_their_statuses(self) -> None:
         from mcpscore.probes import ProbeOutcome, ProbeResult, throttled_result
         from mcpscore.skills import SkillsEvidence
@@ -1003,6 +1021,7 @@ class TestThrottledReport:
             "probes": 2,
             "listings": ["skills", "tools"],
             "calls": 0,
+            "interrupted": 0,
             "statuses": [408, 429, 503],
         }
         assert auditor.get_audit_report()["throttled"] == auditor.throttled_report()
@@ -1025,7 +1044,13 @@ class TestThrottledReport:
         auditor = MCPAuditor()
         auditor.audit_data.skills = SkillsEvidence(**evidence)
 
-        assert auditor.throttled_report() == {"probes": 0, "listings": ["skills"], "calls": 0, "statuses": [429]}
+        assert auditor.throttled_report() == {
+            "probes": 0,
+            "listings": ["skills"],
+            "calls": 0,
+            "interrupted": 0,
+            "statuses": [429],
+        }
 
     def test_counts_throttled_skills_and_apps_calls(self) -> None:
         from mcpscore.apps import AppsEvidence, UiRead
@@ -1043,7 +1068,13 @@ class TestThrottledReport:
         )
         auditor.audit_data.apps = AppsEvidence(reads={"ui://x": UiRead("ui://x", error=throttled)})
 
-        assert auditor.throttled_report() == {"probes": 0, "listings": [], "calls": 4, "statuses": [429, 503]}
+        assert auditor.throttled_report() == {
+            "probes": 0,
+            "listings": [],
+            "calls": 4,
+            "interrupted": 0,
+            "statuses": [429, 503],
+        }
 
     def test_counts_the_unknown_skill_get_and_later_directory_pages(self) -> None:
         from mcpscore.skills import DirectoryRead, SkillGet, SkillsEvidence
@@ -1056,7 +1087,13 @@ class TestThrottledReport:
             directory_reads=[DirectoryRead("skill://a/", "skill_root", resources=[], page_error=throttled)],
         )
 
-        assert auditor.throttled_report() == {"probes": 0, "listings": [], "calls": 2, "statuses": [429]}
+        assert auditor.throttled_report() == {
+            "probes": 0,
+            "listings": [],
+            "calls": 2,
+            "interrupted": 0,
+            "statuses": [429],
+        }
 
     def test_an_unthrottled_audit_reports_none(self) -> None:
         from mcpscore.probes import ProbeOutcome, ProbeResult

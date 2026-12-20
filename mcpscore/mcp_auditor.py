@@ -20,6 +20,7 @@ from .credential_challenge import challenge_summary, redact_tree
 from .diagnostics import entity_label, nesting_exceeds, validation_diagnostics
 from .enums import MCPTransportType
 from .mcp_client import MCPClient
+from .pacing import throttle_interruptions
 from .packages import PackageCoordinate, PackageOutcome, fetch_package_metadata
 from .probes import (
     AUTH_GATED_STATUSES,
@@ -1301,7 +1302,10 @@ class MCPAuditor:
         }
 
     def throttled_report(self) -> dict | None:
-        """Count the probes and listings that throttling left unobserved, and their statuses; None if none were."""
+        """Count what throttling left unobserved, and the statuses; None if nothing was.
+
+        ``interrupted`` counts requests a deadline cut off while they waited to retry, or retried, a throttled answer.
+        """
         statuses: set[int] = set()
         probes = 0
         for result in (self.audit_data.probes or {}).values():
@@ -1326,9 +1330,18 @@ class MCPAuditor:
             if status in THROTTLED_STATUSES:
                 calls += 1
                 statuses.add(status)
-        if not probes and not listings and not calls:
+        # Every request passes the pacer, so this also catches a cut-off retry no check could attribute.
+        interrupted, interrupted_statuses = throttle_interruptions()
+        statuses.update(interrupted_statuses)
+        if not probes and not listings and not calls and not interrupted:
             return None
-        return {"probes": probes, "listings": sorted(listings), "calls": calls, "statuses": sorted(statuses)}
+        return {
+            "probes": probes,
+            "listings": sorted(listings),
+            "calls": calls,
+            "interrupted": interrupted,
+            "statuses": sorted(statuses),
+        }
 
     def _extension_call_statuses(self) -> list[int | None]:
         """Return the HTTP status of each failed skills and MCP Apps call after the listings."""

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A `--smoke` tool call is never sent twice.
 - A `throttled` field in the JSON report, SARIF and JUnit says what the
   server's rate limiting still left unobserved (probes, listings, skills and
-  MCP Apps calls, and the statuses). The CLI prints a `THROTTLED` score line and a warning, and
+  MCP Apps calls, requests cut off while retrying, and the statuses). The CLI prints a `THROTTLED` score line and a warning, and
   `--fail-under` refuses the score, as it does for a partial audit.
   Previously such an audit could read as a full score, such as 5/5 from one
   check.

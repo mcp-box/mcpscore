@@ -443,6 +443,7 @@ async def test_a_retry_cut_off_by_its_deadline_reports_the_throttled_answer(use_
 
     assert len(attempts) == 2
     assert answers == [429]
+    assert pacing.throttle_interruptions() == (1, [429])
 
 
 async def test_a_retry_that_is_answered_reports_nothing(use_pacer) -> None:
@@ -459,3 +460,4 @@ async def test_a_retry_that_is_answered_reports_nothing(use_pacer) -> None:
             assert (await client.post(URL, json={})).status_code == 200
 
     assert answers == []
+    assert pacing.throttle_interruptions() == (0, [])

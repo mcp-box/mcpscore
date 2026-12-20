@@ -89,6 +89,14 @@ class ThrottlePacer:
         self._paused_until = 0.0
         self._exhausted = max_wait_s <= 0
         self._deadlines: list[Callable[[float], None]] = []
+        self.interrupted = 0
+        """Requests cut off by a deadline or cancellation while waiting to retry, or retrying, a throttled answer."""
+        self.interrupted_statuses: set[int] = set()
+
+    def note_interrupted(self, status: int) -> None:
+        """Count a request cut off after the server answered it with the throttled *status*."""
+        self.interrupted += 1
+        self.interrupted_statuses.add(status)
 
     def pause_left(self) -> float:
         """Return the seconds left of the shared pause, 0 when none is running."""
@@ -240,6 +248,14 @@ def paced_wait_budget() -> float:
     return pacer.max_wait_s if pacer is not None else 0.0
 
 
+def throttle_interruptions() -> tuple[int, list[int]]:
+    """Return how many requests the current pacer saw cut off after a throttled answer, and those statuses."""
+    pacer = _current_pacer.get()
+    if pacer is None:
+        return 0, []
+    return pacer.interrupted, sorted(pacer.interrupted_statuses)
+
+
 def start_throttle_pacing(max_wait_s: float = DEFAULT_MAX_WAIT_S) -> ThrottlePacer:
     """Pace every later request of the current task, and of the tasks it starts, through one new pacer."""
     pacer = ThrottlePacer(max_wait_s)
@@ -274,8 +290,10 @@ async def paced_send(
             attempt += 1
     except BaseException:
         # Cut off while waiting to retry or retrying: the last answer the server gave was throttled.
-        if throttled is not None and (answers := _interrupted_throttling.get()) is not None:
-            answers.append(throttled)
+        if throttled is not None:
+            pacer.note_interrupted(throttled)
+            if (answers := _interrupted_throttling.get()) is not None:
+                answers.append(throttled)
         raise
 
 

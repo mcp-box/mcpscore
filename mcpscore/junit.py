@@ -130,6 +130,7 @@ def _run_properties(report: dict, *, command: bool) -> list[tuple[str, str]]:
         pairs.append(("throttled_probes", throttled["probes"]))
         pairs.append(("throttled_listings", ",".join(throttled["listings"])))
         pairs.append(("throttled_calls", throttled.get("calls", 0)))
+        pairs.append(("throttled_interrupted", throttled.get("interrupted", 0)))
         pairs.append(("throttled_statuses", ",".join(str(status) for status in throttled["statuses"])))
     readiness = report.get("readiness") or {}
     if readiness.get("assessed"):

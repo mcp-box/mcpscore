@@ -1799,7 +1799,7 @@ class TestPartialAuditOutcomeLine:
             results=[{"rule_id": "security_tls_enabled"}],
             skipped_rules=[{"rule_id": f"skip{i}", "group_name": "auth"} for i in range(132)],
             summary={"total": 1, "passed": 1, "failed": 0, "skipped": 132, "by_severity": {}},
-            throttled={"probes": 21, "listings": ["tools"], "calls": 2, "statuses": [429]},
+            throttled={"probes": 21, "listings": ["tools"], "calls": 2, "interrupted": 1, "statuses": [429]},
         )
 
         score_line = next(line for line in lines if "5/5" in line)
@@ -1807,8 +1807,8 @@ class TestPartialAuditOutcomeLine:
         assert "1 of 133 checks" in score_line
         assert not [line for line in lines if line.startswith("Audit finished. Final score:")]
         assert any(
-            "kept answering HTTP 429, so 21 probes and the tools listing and 2 skills or MCP Apps calls went unobserved"
-            in line
+            "kept answering HTTP 429, so 21 probes and the tools listing and 2 skills or MCP Apps calls"
+            " and 1 request cut off while retrying went unobserved" in line
             for line in lines
         )
 
