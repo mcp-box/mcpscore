@@ -57,6 +57,7 @@ import httpx2
 from httpx2._utils import get_environment_proxies  # the helper httpx2 itself maps env proxies with
 
 from .pacing import paced_send
+from .throttling import THROTTLED_STATUSES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -253,7 +254,16 @@ class _PacedAsyncClient(httpx2.AsyncClient):
         async def close(response: httpx2.Response) -> None:
             await response.aclose()
 
-        return await paced_send(once, close, retry=not _calls_a_tool(request))
+        response = await paced_send(once, close, retry=not _calls_a_tool(request))
+        if response.status_code not in THROTTLED_STATUSES:
+            return response
+        # A throttled answer reports its status alone; reading a stalled body would hold the call past its deadline.
+        await response.aclose()
+        headers = [(name, value) for name, value in response.headers.multi_items() if name not in _BODY_HEADERS]
+        return httpx2.Response(response.status_code, headers=headers, request=request)
+
+
+_BODY_HEADERS = frozenset({"content-type", "content-length", "content-encoding", "transfer-encoding"})
 
 
 def _calls_a_tool(request: httpx2.Request) -> bool:

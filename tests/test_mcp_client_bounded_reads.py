@@ -18,7 +18,7 @@ from mcpscore.probes import ProbeOutcome
 from mcpscore.rules.base import SKIP_REASON_INSUFFICIENT_DATA, AuditData
 from mcpscore.rules.capabilities import CapabilityToolsPresentRule
 from mcpscore.session_reads import SESSION_READ_LIMIT, AnswerOverLimitError, cap_body
-from mcpscore.skills import UNOBSERVED_OUTCOMES, UnreadAnswerError, rpc_error
+from mcpscore.skills import UNOBSERVED_OUTCOMES, HTTPRefusedCallError, UnreadAnswerError, rpc_error
 from mcpscore.tls import async_client
 
 URL = "https://example.com/mcp"
@@ -158,6 +158,28 @@ async def test_an_oversized_throttled_listing_answer_keeps_its_status() -> None:
             assert await client.list_tools() is None
         assert client.listing_errors["tools"]["http_status"] == 429
         assert client._unread_calls == set()
+    finally:
+        await client.cleanup()
+
+
+async def _stalled() -> AsyncIterator[bytes]:
+    await asyncio.sleep(3600)
+    yield b""
+
+
+async def test_a_throttled_answer_whose_body_stalls_still_reports_its_status() -> None:
+    def answer(body: dict[str, Any]) -> httpx2.Response | None:
+        if body.get("method") != "resources/read":
+            return None
+        return httpx2.Response(429, headers={"content-type": "application/json"}, stream=_Body(_stalled))
+
+    client, connected = await _connect(_server(answer))
+    try:
+        assert connected
+        with pytest.raises(HTTPRefusedCallError) as caught:
+            async with asyncio.timeout(5):
+                await client.read_resource_contents(URI)
+        assert caught.value.http_status == 429
     finally:
         await client.cleanup()
 

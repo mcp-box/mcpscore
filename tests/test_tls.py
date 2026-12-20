@@ -660,3 +660,20 @@ class TestEveryClientUsesTheFactory:
     @pytest.mark.parametrize("snippet", ["async_client(timeout=1)", "tls.async_client()", "httpx2.Client()"])
     def test_guard_accepts_the_factory(self, snippet: str):
         assert direct_async_client_calls(snippet) == []
+
+
+async def test_a_throttled_answer_is_handed_on_without_its_body() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        status = 429 if request.url.path == "/limited" else 200
+        headers = {"content-type": "application/json", "retry-after": "60"}
+        return httpx2.Response(status, headers=headers, content=b'{"error": "slow down"}')
+
+    async with tls.async_client(transport=httpx2.MockTransport(handler)) as client:
+        throttled = await client.post("https://example.com/limited", json={})
+        answered = await client.post("https://example.com/ok", json={})
+
+    assert throttled.status_code == 429
+    assert throttled.content == b""
+    assert "content-type" not in throttled.headers
+    assert throttled.headers["retry-after"] == "60"
+    assert answered.content == b'{"error": "slow down"}'
