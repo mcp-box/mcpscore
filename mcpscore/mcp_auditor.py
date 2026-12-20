@@ -20,7 +20,7 @@ from .credential_challenge import challenge_summary, redact_tree
 from .diagnostics import entity_label, nesting_exceeds, validation_diagnostics
 from .enums import MCPTransportType
 from .mcp_client import MCPClient
-from .pacing import interruptions_since, throttle_mark
+from .pacing import ThrottleMark, interruptions_since, throttle_mark
 from .packages import PackageCoordinate, PackageOutcome, fetch_package_metadata
 from .probes import (
     AUTH_GATED_STATUSES,
@@ -154,6 +154,7 @@ class MCPAuditor:
         self.audit_data: AuditData = AuditData()
         self.throttle_interruptions: list[int] = []
         """The throttled status of each request the run's deadlines cut off while retrying it."""
+        self._throttle_mark = throttle_mark()
         self.score: int = 0
         self.max_score: int = 0
         self.rules: list[BaseRule] = list(create_all_rules())
@@ -197,7 +198,6 @@ class MCPAuditor:
         """
         self.mcp_client = client
         self._reset_run_state()
-        mark = throttle_mark()
 
         await self._collect_transport_metadata()
         await self._collect_init_result()
@@ -217,12 +217,11 @@ class MCPAuditor:
         self.era = detect_era(self.audit_data.protocol_version, self.audit_data.probes)
         await self._collect_discover_declared_skills()
         await self._collect_stateless_skills_listing()
-        self.throttle_interruptions = interruptions_since(mark)
         self._run_all_rules()
 
         return self.score, self.max_score
 
-    def _reset_run_state(self) -> None:
+    def _reset_run_state(self, throttle_start: ThrottleMark | None = None) -> None:
         """Reset all per-run state so a reused auditor never leaks a prior run.
 
         Both audit entry points call this first: scores, results, skipped
@@ -231,6 +230,8 @@ class MCPAuditor:
         """
         self.audit_data = AuditData()
         self.throttle_interruptions = []
+        # An entry point that sent requests before resetting passes the mark it took first.
+        self._throttle_mark = throttle_start or throttle_mark()
         self.score = 0
         self.max_score = 0
         self.results = []
@@ -308,6 +309,7 @@ class MCPAuditor:
             genuine, and score a gated server as partial)
 
         """
+        mark = throttle_mark()
         if isinstance(target, str):
             url: str | None = target
             if not url.startswith(("http://", "https://")):
@@ -330,7 +332,7 @@ class MCPAuditor:
         if probe_gated(probes.get(PROBE_STATELESS_LIST)):
             return False
 
-        self._reset_run_state()
+        self._reset_run_state(mark)
 
         self.audit_data.probes = probes
         self.audit_data.transport_type = transport
@@ -376,7 +378,6 @@ class MCPAuditor:
             return False
 
         self._reset_run_state()
-        mark = throttle_mark()
         self.audit_data.partial = True
         self.audit_data.partial_reason = reason
         self.audit_data.url = url
@@ -395,7 +396,6 @@ class MCPAuditor:
             self.audit_data.tls_version = None
 
         self.era = detect_era(None, self.audit_data.probes)
-        self.throttle_interruptions = interruptions_since(mark)
         self._run_all_rules()
         return True
 
@@ -667,6 +667,8 @@ class MCPAuditor:
         A rule that raises is recorded in skipped_rules with reason
         ``rule-error``, and the remaining rules still run.
         """
+        # Every entry point collects before it runs the rules, so this ends the run's throttle accounting.
+        self.throttle_interruptions = interruptions_since(self._throttle_mark)
         # Readiness promotion (methodology.mdx): a server on the modern lifecycle has its
         # readiness rules counted in the main score; legacy-only servers keep them
         # informative. Partial audits are never promoted.
