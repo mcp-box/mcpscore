@@ -89,14 +89,12 @@ class ThrottlePacer:
         self._paused_until = 0.0
         self._exhausted = max_wait_s <= 0
         self._deadlines: list[Callable[[float], None]] = []
-        self.interrupted = 0
-        """Requests cut off by a deadline or cancellation while waiting to retry, or retrying, a throttled answer."""
-        self.interrupted_statuses: set[int] = set()
+        self.interruptions: list[int] = []
+        """The throttled status of each request cut off while waiting to retry, or retrying, that answer."""
 
     def note_interrupted(self, status: int) -> None:
         """Count a request cut off after the server answered it with the throttled *status*."""
-        self.interrupted += 1
-        self.interrupted_statuses.add(status)
+        self.interruptions.append(status)
 
     def pause_left(self) -> float:
         """Return the seconds left of the shared pause, 0 when none is running."""
@@ -248,12 +246,26 @@ def paced_wait_budget() -> float:
     return pacer.max_wait_s if pacer is not None else 0.0
 
 
-def throttle_interruptions() -> tuple[int, list[int]]:
-    """Return how many requests the current pacer saw cut off after a throttled answer, and those statuses."""
+ThrottleMark = tuple[ThrottlePacer | None, int]
+"""Where an audit started in the current pacer's interruptions."""
+
+
+def throttle_mark() -> ThrottleMark:
+    """Mark the start of an audit, so its interruptions can be told from earlier audits' on a shared pacer."""
+    pacer = _current_pacer.get()
+    return pacer, len(pacer.interruptions) if pacer is not None else 0
+
+
+def interruptions_since(mark: ThrottleMark) -> list[int]:
+    """Return the statuses of the requests cut off after a throttled answer since *mark*.
+
+    A pacer started after the mark counts from its first interruption.
+    """
     pacer = _current_pacer.get()
     if pacer is None:
-        return 0, []
-    return pacer.interrupted, sorted(pacer.interrupted_statuses)
+        return []
+    started, offset = mark
+    return pacer.interruptions[offset if pacer is started else 0 :]
 
 
 def start_throttle_pacing(max_wait_s: float = DEFAULT_MAX_WAIT_S) -> ThrottlePacer:

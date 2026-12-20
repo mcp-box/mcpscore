@@ -443,7 +443,7 @@ async def test_a_retry_cut_off_by_its_deadline_reports_the_throttled_answer(use_
 
     assert len(attempts) == 2
     assert answers == [429]
-    assert pacing.throttle_interruptions() == (1, [429])
+    assert pacing.interruptions_since((None, 0)) == [429]
 
 
 async def test_a_retry_that_is_answered_reports_nothing(use_pacer) -> None:
@@ -460,4 +460,21 @@ async def test_a_retry_that_is_answered_reports_nothing(use_pacer) -> None:
             assert (await client.post(URL, json={})).status_code == 200
 
     assert answers == []
-    assert pacing.throttle_interruptions() == (0, [])
+    assert pacing.interruptions_since((None, 0)) == []
+
+
+async def test_each_audit_counts_only_its_own_interruptions_on_a_shared_pacer(use_pacer) -> None:
+    pacer = use_pacer(ThrottlePacer())
+    pacer.note_interrupted(503)
+    mark = pacing.throttle_mark()
+    pacer.note_interrupted(429)
+
+    assert pacing.interruptions_since(mark) == [429]
+
+
+async def test_a_pacer_started_after_the_mark_counts_from_its_start(use_pacer) -> None:
+    mark = pacing.throttle_mark()
+    pacer = use_pacer(ThrottlePacer())
+    pacer.note_interrupted(429)
+
+    assert pacing.interruptions_since(mark) == [429]

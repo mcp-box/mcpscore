@@ -20,7 +20,7 @@ from .credential_challenge import challenge_summary, redact_tree
 from .diagnostics import entity_label, nesting_exceeds, validation_diagnostics
 from .enums import MCPTransportType
 from .mcp_client import MCPClient
-from .pacing import throttle_interruptions
+from .pacing import interruptions_since, throttle_mark
 from .packages import PackageCoordinate, PackageOutcome, fetch_package_metadata
 from .probes import (
     AUTH_GATED_STATUSES,
@@ -152,6 +152,8 @@ class MCPAuditor:
         """Own severity of every re-ranked rule that ran, for the report's ``from``."""
         self.mcp_client: MCPClient | None = None
         self.audit_data: AuditData = AuditData()
+        self.throttle_interruptions: list[int] = []
+        """The throttled status of each request the run's deadlines cut off while retrying it."""
         self.score: int = 0
         self.max_score: int = 0
         self.rules: list[BaseRule] = list(create_all_rules())
@@ -195,6 +197,7 @@ class MCPAuditor:
         """
         self.mcp_client = client
         self._reset_run_state()
+        mark = throttle_mark()
 
         await self._collect_transport_metadata()
         await self._collect_init_result()
@@ -214,6 +217,7 @@ class MCPAuditor:
         self.era = detect_era(self.audit_data.protocol_version, self.audit_data.probes)
         await self._collect_discover_declared_skills()
         await self._collect_stateless_skills_listing()
+        self.throttle_interruptions = interruptions_since(mark)
         self._run_all_rules()
 
         return self.score, self.max_score
@@ -226,6 +230,7 @@ class MCPAuditor:
         data are all per-run.
         """
         self.audit_data = AuditData()
+        self.throttle_interruptions = []
         self.score = 0
         self.max_score = 0
         self.results = []
@@ -371,6 +376,7 @@ class MCPAuditor:
             return False
 
         self._reset_run_state()
+        mark = throttle_mark()
         self.audit_data.partial = True
         self.audit_data.partial_reason = reason
         self.audit_data.url = url
@@ -389,6 +395,7 @@ class MCPAuditor:
             self.audit_data.tls_version = None
 
         self.era = detect_era(None, self.audit_data.probes)
+        self.throttle_interruptions = interruptions_since(mark)
         self._run_all_rules()
         return True
 
@@ -1331,8 +1338,8 @@ class MCPAuditor:
                 calls += 1
                 statuses.add(status)
         # Every request passes the pacer, so this also catches a cut-off retry no check could attribute.
-        interrupted, interrupted_statuses = throttle_interruptions()
-        statuses.update(interrupted_statuses)
+        interrupted = len(self.throttle_interruptions)
+        statuses.update(self.throttle_interruptions)
         if not probes and not listings and not calls and not interrupted:
             return None
         return {

@@ -982,15 +982,36 @@ def test_fresh_auditor_report_before_any_audit():
 class TestThrottledReport:
     """The report says, at the top, what the server's throttling left unobserved."""
 
-    async def test_counts_requests_cut_off_while_retrying(self, use_pacer) -> None:
+    async def test_an_audit_keeps_its_interruptions_after_its_task_returns(self) -> None:
+        import asyncio
+
         from mcpscore import pacing
 
-        pacer = use_pacer(pacing.ThrottlePacer())
+        auditor = MCPAuditor()
+        auditor.rules = []
+
+        async def probes_cut_off_mid_retry() -> None:
+            pacer = pacing._current_pacer.get()
+            assert pacer is not None
+            pacer.note_interrupted(429)
+
+        async def paced_audit() -> None:
+            pacing.start_throttle_pacing()
+            await auditor.audit(DummyClient(None))
+
+        with patch.object(auditor, "_collect_probes", probes_cut_off_mid_retry):
+            await asyncio.create_task(paced_audit())
+
+        assert pacing._current_pacer.get() is None
+        report = auditor.throttled_report()
+        assert report is not None
+        assert report["interrupted"] == 1
+
+    def test_counts_requests_cut_off_while_retrying(self) -> None:
         auditor = MCPAuditor()
         assert auditor.throttled_report() is None
 
-        pacer.note_interrupted(429)
-        pacer.note_interrupted(503)
+        auditor.throttle_interruptions = [429, 503]
 
         assert auditor.throttled_report() == {
             "probes": 0,
