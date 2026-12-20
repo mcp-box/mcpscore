@@ -16,7 +16,7 @@ from mcp_types import (
 )
 import pytest
 
-from mcpscore.mcp_client import ERROR_NO_ACTIVE_SESSION, MCPClient
+from mcpscore.mcp_client import ERROR_NO_ACTIVE_SESSION, MCPClient, RawResult
 from mcpscore.probes import (
     ERROR_INVALID_PARAMS,
     ERROR_METHOD_NOT_FOUND,
@@ -538,6 +538,35 @@ class TestMCPClientSessionOperations:
 
         assert await asyncio.wait_for(mock_connected_client.list_tools(), timeout=2) is None
         assert mock_connected_client.listing_errors["tools"]["http_status"] == 429
+
+    async def test_a_silent_skills_call_leaves_time_for_the_unknown_skill_check(
+        self, mock_connected_client, monkeypatch, use_pacer
+    ):
+        from mcpscore import pacing
+        from mcpscore.skills import collect_skills
+
+        use_pacer(pacing.ThrottlePacer())
+        monkeypatch.setattr("mcpscore.mcp_client.REQUEST_TIMEOUT_S", 0.05)
+        monkeypatch.setattr("mcpscore.skills.COLLECTION_TIMEOUT_S", 0.5)
+        skill = "skill://demo/SKILL.md"
+        gets: list[str] = []
+
+        async def send_request(request, _result_type, **_kwargs):
+            if request.method == "skills/list":
+                return RawResult.model_validate({"skills": [{"uri": skill, "name": "demo"}]})
+            if request.method == "skills/get":
+                gets.append(request.params["uri"])
+                if request.params["uri"] == skill:
+                    await asyncio.sleep(5)
+            return RawResult.model_validate({})
+
+        mock_connected_client.session.send_request.side_effect = send_request
+
+        evidence = await asyncio.wait_for(collect_skills(mock_connected_client, {}), timeout=3)
+
+        assert len(gets) == 2
+        assert evidence.unknown_get is not None
+        assert evidence.gets[0].error == {"outcome": "timeout"}
 
     async def test_a_rate_limit_pause_does_not_spend_the_listing_budget(
         self, mock_connected_client, monkeypatch, use_pacer

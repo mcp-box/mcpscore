@@ -1573,13 +1573,16 @@ class MCPClient:
 
         Raises:
             RuntimeError: No session is open.
-            MCPError: The server answered with an error, or the request timed out.
+            MCPError: The server answered with an error.
+            TimeoutError: No answer came within ``REQUEST_TIMEOUT_S``, rate-limit pauses not counted.
 
         """
         if not self.session:
             raise RuntimeError(ERROR_NO_ACTIVE_SESSION)
         try:
-            result = await self.session.send_request(RawRequest(method=method, params=params), RawResult)
+            # The session's own deadline is widened by the pacing budget, so each call keeps this unpaced bound.
+            async with paced_timeout(REQUEST_TIMEOUT_S):
+                result = await self.session.send_request(RawRequest(method=method, params=params), RawResult)
         except MCPError as exc:
             raise self._with_http_status(exc, method, params) from exc
         return dict(result.model_extra or {})
@@ -1652,11 +1655,15 @@ class MCPClient:
         return exc if status is None else HTTPRefusedCallError(exc, status)
 
     async def read_resource_contents(self, uri: str) -> list[dict[str, Any]]:
-        """Read one resource and return its contents as wire-shaped dicts (``text`` or base64 ``blob``)."""
+        """Read one resource and return its contents as wire-shaped dicts (``text`` or base64 ``blob``).
+
+        Bounded by ``REQUEST_TIMEOUT_S`` like ``request_raw``, rate-limit pauses not counted.
+        """
         if not self.session:
             raise RuntimeError(ERROR_NO_ACTIVE_SESSION)
         try:
-            result = await self.session.read_resource(uri)
+            async with paced_timeout(REQUEST_TIMEOUT_S):
+                result = await self.session.read_resource(uri)
         except MCPError as exc:
             raise self._with_http_status(exc, "resources/read", {"uri": uri}) from exc
         return [item.model_dump(by_alias=True, mode="json", exclude_none=True) for item in result.contents]
