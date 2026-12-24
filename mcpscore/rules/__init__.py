@@ -59,6 +59,15 @@ from .catalog_stability import (
     ResourcesCatalogConnectionIndependentRule,
     ToolsCatalogConnectionIndependentRule,
 )
+from .client_compat import (
+    CLIENT_COMPAT_GROUP,
+    ClientInputPropertyNamesRule,
+    ClientInstructionsLengthRule,
+    ClientOpenAIHintsExplicitRule,
+    ClientOpenAITemplateOnlyRule,
+    ClientToolDescriptionsLengthRule,
+    ClientToolNamesLengthRule,
+)
 from .packaging import (
     PACKAGING_GROUP,
     PackageDescriptionPresentRule,
@@ -205,6 +214,7 @@ from .transport import (
 
 __all__ = (
     "APPS_GROUP",
+    "CLIENT_COMPAT_GROUP",
     "PACKAGING_GROUP",
     "AllowedVersionRule",
     "AppsToolUiMetaWellFormedRule",
@@ -235,6 +245,12 @@ __all__ = (
     "CatalogHiddenUnicodeRule",
     "CatalogNoEmbeddedSecretsRule",
     "CatalogPromptInjectionPhrasingRule",
+    "ClientInputPropertyNamesRule",
+    "ClientInstructionsLengthRule",
+    "ClientOpenAIHintsExplicitRule",
+    "ClientOpenAITemplateOnlyRule",
+    "ClientToolDescriptionsLengthRule",
+    "ClientToolNamesLengthRule",
     "DeprecatedFeaturesReadinessRule",
     "DeprecatedVersionRule",
     "ErrorCodeMigrationReadinessRule",
