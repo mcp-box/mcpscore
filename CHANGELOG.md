@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.38.0] - 2026-12-24
+
+mcpscore now checks a server against limits that Claude and ChatGPT document,
+such as the characters Claude Code accepts in input property names. Most
+scores move a little. Each new check that applies raises the maximum, and the
+score too when the server passes; the one that fails most often is a missing
+ChatGPT behavior hint. Servers no longer lose points for list-change
+notifications on lists that are empty, and no longer earn points for them.
+
 ### Added
 
 - **Client-compatibility rules: six checks for limits Claude and ChatGPT
@@ -31,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a server answers the SSE fallback with something other than an event
   stream, the CLI prints one line with the cause instead of a Python
   traceback. `-v` still shows the traceback.
+
+### Changed
+
+- Dependencies refreshed: httpx2 and httpcore2 2.18.2, rpds-py 2026.12.2
+  where it supports the Python version. The `mcp==2.4.0` pin is unchanged.
 
 ## [1.37.0] - 2026-12-20
 
@@ -2924,7 +2938,8 @@ declared is graded.
 - Transport rule: SSE transport support detection.
 - Tools rules: unique names and valid name format checks.
 
-[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.37.0...HEAD
+[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.38.0...HEAD
+[1.38.0]: https://github.com/mcp-box/mcpscore/compare/v1.37.0...v1.38.0
 [1.37.0]: https://github.com/mcp-box/mcpscore/compare/v1.36.0...v1.37.0
 [1.36.0]: https://github.com/mcp-box/mcpscore/compare/v1.35.0...v1.36.0
 [1.35.0]: https://github.com/mcp-box/mcpscore/compare/v1.34.1...v1.35.0
