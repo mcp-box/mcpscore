@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 import generate_rules_doc
 
 from mcpscore.rules import create_all_rules
+from mcpscore.sarif import heading_anchor
 
 
 def test_generated_page_has_mdx_frontmatter():
@@ -27,6 +28,14 @@ def test_readiness_rules_are_in_their_own_section():
     readiness_section = output.split("## Readiness rules")[1]
     assert "For modern-lifecycle servers in full audits, they are also counted" in readiness_section
     assert "`readiness_2026_server_discover`" in readiness_section
+
+
+def test_report_links_point_at_a_heading_on_the_page():
+    """SARIF and JUnit link each rule to its group's heading."""
+    headings = [line[3:] for line in generate_rules_doc.generate().splitlines() if line.startswith("## ")]
+    anchors = {heading.lower().replace(" ", "-") for heading in headings}
+    for group in {rule.group_name for rule in create_all_rules()}:
+        assert heading_anchor(group) in anchors, group
 
 
 def test_single_trailing_newline():

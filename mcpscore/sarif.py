@@ -389,4 +389,6 @@ def heading_anchor(group: str) -> str:
         return "readiness-rules"
     if group == "packaging":
         return "packaging-rules"
+    if group == "client-compat":
+        return "client-compatibility"
     return group.replace("_", "-")

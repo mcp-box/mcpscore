@@ -82,7 +82,8 @@ class ClientCompatToolsRule(ToolsBaseRule):
 
     @property
     @abstractmethod
-    def _fix(self) -> str: ...
+    def _fix(self) -> str:
+        """The repair shown when the rule fails."""
 
     def skip_reason(self, audit_data: AuditData) -> str | None:
         """Skip a partial listing, and a catalog where no tool has anything to judge."""
