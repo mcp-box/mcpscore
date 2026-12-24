@@ -64,7 +64,7 @@ if __name__ == "__main__":
 Install the SDK, start the server, then audit it from a second terminal:
 
 ```bash
-pip install "mcp>=2.2"
+pip install "mcp>=2.4"
 python server.py
 mcpscore http://127.0.0.1:8765/mcp
 ```
@@ -79,7 +79,7 @@ mcpscore http://127.0.0.1:8765/mcp
 ❌ Number of undocumented tool output properties: 1. This is an optional quality recommendation. ...
 ❌ tools/list returned a page for an invalid cursor instead of JSON-RPC -32602.
 ...
-Audit finished. Final score: 140/175
+Audit finished. Final score: 146/179
 ```
 
 Every failed rule prints a `Fix:` line under it. The four steps below turn
@@ -116,10 +116,11 @@ Restart the server and audit it again:
 ✅ serverInfo.websiteUrl is present (URL not fetched or validated).
 ✅ Server declares 1 icon(s) with an https:// or data: src prefix (content not checked).
 ...
-Audit finished. Final score: 148/175
+Audit finished. Final score: 155/180
 ```
 
-Eight points. An [icon](https://modelcontextprotocol.io/specification/2025-11-25/basic#icons) passes only when its `src` starts with `https://` or
+Nine points. The maximum grows by 1, because the length of `instructions` is
+checked only once the server sends them. An [icon](https://modelcontextprotocol.io/specification/2025-11-25/basic#icons) passes only when its `src` starts with `https://` or
 `data:`, so a relative path or a plain `http://` URL still fails
 `server_icons_present`. `websiteUrl` and `icons` are judged on servers that
 negotiate 2025-11-25 or later; on older revisions they are skipped and cost
@@ -146,7 +147,7 @@ from pydantic import Field
 
 @mcp.tool(
     title="Search notes",
-    annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False),
 )
 def search_notes(
     query: Annotated[str, Field(description="Keywords to match against note titles and bodies.")],
@@ -161,13 +162,14 @@ def search_notes(
 ✅ All statically reachable tool inputs are documented.
 ✅ Every annotated read tool declares readOnlyHint.
 ✅ No read-only tool declares destructiveHint true.
+✅ Every annotated tool sets the three behavior hints ChatGPT requires.
 ✅ All statically reachable tool outputs are documented.
 ...
-Audit finished. Final score: 156/177
+Audit finished. Final score: 164/183
 ```
 
-The maximum grows by 2: two rules that judge annotations apply only once a
-tool declares them, and the server passes both.
+The maximum grows by 3: three rules that judge annotations apply only once a
+tool declares them, and the server passes all three.
 
 Annotations must describe what the tool does. Set `readOnlyHint` to true
 only when the tool cannot change anything: clients use it to decide whether
@@ -237,7 +239,7 @@ The audit agrees, for both headers:
 ✅ Streamable HTTP rejects an invalid foreign Origin with HTTP 403.
 ✅ The local server refuses a request whose Host header names a foreign host.
 ...
-Audit finished. Final score: 161/177
+Audit finished. Final score: 169/183
 ```
 
 `allowed_hosts` is what refuses the foreign `Host`: a request whose `Host`
@@ -311,10 +313,10 @@ mcp = MCPServer(
 ✅ resources/templates/list rejects invalid pagination cursors with JSON-RPC -32602.
 ✅ prompts/list rejects invalid pagination cursors with JSON-RPC -32602.
 ...
-Audit finished. Final score: 165/177
+Audit finished. Final score: 173/183
 ```
 
-That's it. Four changes took the server from 140/175 to 165/177. If your
+That's it. Four changes took the server from 146/179 to 173/183. If your
 server does paginate, validate the cursor where you decode it and raise the
 same error when decoding fails.
 
@@ -353,7 +355,7 @@ mcp = MCPServer(
 
 @mcp.tool(
     title="Search notes",
-    annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False),
 )
 def search_notes(
     query: Annotated[str, Field(description="Keywords to match against note titles and bodies.")],
@@ -376,7 +378,7 @@ if __name__ == "__main__":
 
 </Accordion>
 
-## The remaining twelve points
+## The remaining ten points
 
 The finished server still fails five kinds of rule. Each one is fixed by
 deploying, is a choice you can make on purpose, or sits in the SDK.
@@ -385,9 +387,9 @@ deploying, is a choice you can make on purpose, or sits in the SDK.
 |---|---:|---|
 | `security_tls_enabled` | 5 | The audit ran against `http://127.0.0.1`. Serve the deployed endpoint over HTTPS and it passes. |
 | `security_local_bind_loopback` | 2 | A server audited at `127.0.0.1` is judged as a local server, and this one binds `0.0.0.0` because it stands in for a deployed one. The rule does not apply to the deployed `https://` URL. A server that only ever runs on the user's machine binds `127.0.0.1` instead. |
-| `capability_*_list_changed` | 1 each | The catalog is static. See [list-change notifications](#list-change-notifications). |
+| `capability_tools_list_changed` | 1 | The catalog is static. See [list-change notifications](#list-change-notifications). |
 | `protocol_version_supported_versions_include_negotiated` | 1 | The SDK's `server/discover` lists only 2026-07-28 while it still serves 2025-11-25 clients. |
-| `transport_invalid_request_error_code` | 1 | The SDK answers a request whose `method` is not a string with `-32602`; JSON-RPC 2.0 assigns [`-32600` (Invalid Request)](https://www.jsonrpc.org/specification#error_object). Nothing in your code changes it. |
+| `readiness_2026_protocol_version_header_mismatch_rejected` | 1 | The SDK refuses an `MCP-Protocol-Version` header that contradicts the request body with `-32600`; the rule expects `-32020` (HeaderMismatch). Nothing in your code changes it. |
 
 ## Other fixes from the ranking
 
@@ -411,7 +413,7 @@ that goes stale.
 revision, 2026-07-28, either on the negotiated connection or through the
 2026-07-28 [stateless lifecycle](https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle#protocol-version-negotiation)
 next to the older handshake. The fix is an
-SDK upgrade. The example above passes it on MCP Python SDK 2.2.0 without any
+SDK upgrade. The example above passes it on MCP Python SDK 2.4.0 without any
 code for it. Keep the older handshake while your users' clients still need
 it.
 

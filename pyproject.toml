@@ -28,7 +28,7 @@ packages = ["mcpscore"]
 
 [project]
 name = "mcpscore"
-version = "1.37.0"
+version = "1.38.0"
 description = "Audit an MCP server and get a scored, actionable quality report in seconds."
 authors = [{ name = "Alex Akimov"}]
 license = "MIT"
