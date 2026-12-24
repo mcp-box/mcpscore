@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Client-compatibility rules: six checks for limits Claude and ChatGPT
+  document.** A new `client-compat` group reports input property names that
+  make Claude Code leave a tool out (MEDIUM). Five LOW recommendations cover
+  tool names over 64 characters, tool descriptions and server instructions
+  over 4,096 characters, annotated tools that leave out a hint ChatGPT
+  requires, and tool UIs that only ChatGPT can find. Scores can move: a
+  passed check adds to both the score and the maximum. Turn rules off in
+  `mcpscore.toml`.
+
+### Fixed
+
+- In a partial audit, `server_instructions_tool_references` is skipped as
+  `insufficient-data` instead of `not-applicable`: the instructions were
+  never seen. Scores are unchanged.
+
 ## [1.37.0] - 2026-12-20
 
 mcpscore now waits and retries when a server rate-limits the audit, so a

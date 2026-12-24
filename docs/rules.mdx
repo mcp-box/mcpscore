@@ -275,6 +275,17 @@ rules to the OWASP risks and lists what an audit from outside cannot see.
 | `tasks_result_method_removed` | Tasks - tasks/result Is Removed | LOW (1) | all versions |
 | `tasks_legacy_capability_removed` | Tasks - No Legacy tasks Capability | LOW (1) | all versions |
 
+## Client Compatibility
+
+| Rule ID | Name | Severity | Applies to |
+|---|---|---|---|
+| `client_input_property_names_accepted` | Clients - Input property names accepted by Claude | MEDIUM (2) | all versions |
+| `client_tool_names_length` | Clients - Tool names within Claude's 64 characters | LOW (1) | all versions |
+| `client_tool_descriptions_length` | Clients - Tool descriptions within Claude Code's limit | LOW (1) | all versions |
+| `client_instructions_length` | Clients - Instructions within Claude Code's limit | LOW (1) | all versions |
+| `client_openai_hints_explicit` | Clients - Behavior hints ChatGPT requires are explicit | LOW (1) | all versions |
+| `client_openai_template_only` | Clients - Tool UI not declared only for ChatGPT | LOW (1) | all versions |
+
 ## Readiness rules
 
 These rules assess readiness for MCP **2026-07-28** on the independent readiness
