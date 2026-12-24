@@ -3,13 +3,15 @@
 from collections.abc import Iterator
 import logging
 import re
+from typing import Any
 from unittest.mock import patch
 
 import httpx2
 from mcp import StdioServerParameters
+from mcp.client.sse import sse_client
 import pytest
 
-from mcpscore.cli import build_parser, configure_logging
+from mcpscore.cli import _SSE_TRACEBACK_FILTER, build_parser, configure_logging
 from mcpscore.enums import MCPTransportType
 from mcpscore.mcp_client import MCPClient
 from mcpscore.probes import (
@@ -34,6 +36,7 @@ def _restore_logger_levels() -> Iterator[None]:
     yield
     for name, level in levels.items():
         logging.getLogger(name).setLevel(level)
+    logging.getLogger("mcp.client.sse").removeFilter(_SSE_TRACEBACK_FILTER)
 
 
 class TestFailureCause:
@@ -86,6 +89,33 @@ class TestConfigureLogging:
         configure_logging(verbose=True)
         assert logging.getLogger("httpx2").isEnabledFor(logging.INFO)
         assert logging.getLogger("mcpscore.probes").isEnabledFor(logging.DEBUG)
+
+    @pytest.mark.parametrize("verbose", [False, True])
+    async def test_a_non_sse_answer_shows_the_sdk_traceback_only_when_verbose(self, verbose: bool, caplog):
+        configure_logging(verbose=True)
+        configure_logging(verbose=verbose)
+
+        def answer_json(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, json={"ok": True}, request=request)
+
+        def factory(**kwargs: Any) -> httpx2.AsyncClient:
+            kwargs.pop("transport", None)
+            return httpx2.AsyncClient(transport=httpx2.MockTransport(answer_json), **kwargs)
+
+        with pytest.raises(ExceptionGroup):
+            async with sse_client(URL, httpx_client_factory=factory):
+                pass
+
+        record = next(r for r in caplog.records if r.name == "mcp.client.sse" and r.levelno == logging.ERROR)
+        assert "got 'application/json'" in caplog.text
+        assert ("Traceback" in caplog.text) is verbose
+        assert bool(record.exc_info) is verbose
+
+    def test_other_sdk_sse_errors_keep_their_traceback(self, caplog):
+        configure_logging()
+        logging.getLogger("mcp.client.sse").error("Error in sse_reader", exc_info=RuntimeError("not an SSE error"))
+        assert caplog.records[-1].exc_info
+        assert caplog.records[-1].getMessage() == "Error in sse_reader"
 
     @pytest.mark.parametrize("flag", ["-v", "--verbose"])
     def test_flag_parses(self, flag):

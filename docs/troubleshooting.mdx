@@ -31,8 +31,7 @@ Error connecting to the MCP server: https://your-server.example/mcp
 
 Every connection failure ends with the same line, `Error connecting to the
 MCP server:` and the target. The line that names the cause is above it.
-Some failures also print a Python traceback from the HTTP library; its last
-line carries the underlying error, such as `certificate is expired`.
+Add `-v` to see the Python traceback behind it.
 
 <Note>
   The sections are ordered by how often each outcome appeared when mcpscore
@@ -225,7 +224,7 @@ Not a valid MCP server (handshake failed): https://your-server.example/
 Error connecting to the MCP server: https://your-server.example/
 ```
 
-A traceback above it may end in `Expected response with content type
+A line above it may say `Expected response with content type
 'text/event-stream', got 'text/html'`.
 
 **Cause:** the URL answered, but not with MCP. It is usually a website, a

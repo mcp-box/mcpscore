@@ -16,7 +16,7 @@ Two kinds of rule live here, and the distinction is deliberate:
 
 from abc import abstractmethod
 
-from mcp_types import ServerCapabilities
+from mcp_types import METHOD_NOT_FOUND, ServerCapabilities
 from pydantic import BaseModel
 
 from ..throttling import THROTTLED_STATUSES
@@ -324,6 +324,10 @@ class CapabilityListChangedRule(CapabilityBaseRule):
     2026-07-29 registry sweep found 2,798 servers failing
     `capability_prompts_list_changed` with no prompts at all, and 2,582 the
     same for resources. Undeclared feature -> the advisory skips.
+
+    A declared feature whose catalog is empty skips too, whatever the flag says:
+    SDKs declare features by default, so the declaration alone is not an offer.
+    A listing that failed or was cut short is not an empty catalog, and is judged.
     """
 
     feature: str = ""
@@ -338,9 +342,26 @@ class CapabilityListChangedRule(CapabilityBaseRule):
         capabilities = audit_data.capabilities
         if capabilities is None:
             return SKIP_REASON_INSUFFICIENT_DATA
-        if getattr(capabilities, self.feature, None) is None:
+        if getattr(capabilities, self.feature, None) is None or self._serves_nothing(audit_data):
             return SKIP_REASON_NOT_APPLICABLE
         return None
+
+    def _serves_nothing(self, audit_data: AuditData) -> bool:
+        """Whether every listing behind this feature was read whole and came back empty."""
+        return _listed_empty(audit_data, self.feature)
+
+
+def _listed_empty(audit_data: AuditData, listing: str) -> bool:
+    """Whether the session served *listing* whole, without an error, and it has no items.
+
+    A catalog recovered on another lifecycle says nothing about what the session offers.
+    """
+    return (
+        getattr(audit_data, listing) == []
+        and listing not in audit_data.listing_errors
+        and listing not in audit_data.incomplete_listings
+        and listing not in audit_data.catalog_versions
+    )
 
 
 @register_rule
@@ -545,6 +566,16 @@ class CapabilityResourcesListChangedRule(CapabilityListChangedRule):
     @property
     def rule_name(self) -> str:
         return "Capabilities - Resources listChanged Declared"
+
+    def _serves_nothing(self, audit_data: AuditData) -> bool:
+        """Count templates as resources; a server without the optional template listing has none."""
+        templates_error = audit_data.listing_errors.get("resource_templates", {})
+        # None means the first page failed; a later failure leaves the templates already read.
+        not_implemented = (
+            audit_data.resource_templates is None and templates_error.get("error_code") == METHOD_NOT_FOUND
+        )
+        no_templates = not_implemented or _listed_empty(audit_data, "resource_templates")
+        return _listed_empty(audit_data, "resources") and no_templates
 
     def _check_capabilities(self, capabilities: ServerCapabilities) -> RuleResult:
         """Advisory check: verify that capabilities.resources declares listChanged.

@@ -14,6 +14,8 @@ from pathlib import Path
 import sys
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from httpx2 import SSEError
+
 from mcpscore import MCPAuditor, MCPClient, StdioCommand
 from mcpscore.config import ConfigError, RuleConfig
 from mcpscore.credential_challenge import challenge_summary, has_credential, redact_tree
@@ -21,7 +23,7 @@ from mcpscore.enums import ConnectionErrorReason
 from mcpscore.junit import build_junit, junit_text
 from mcpscore.pacing import DEFAULT_MAX_WAIT_S, start_throttle_pacing
 from mcpscore.packages import InvalidCoordinateError, PackageCoordinate
-from mcpscore.probes import PROBE_UNAUTHENTICATED, credential_refused, observed_auth_status
+from mcpscore.probes import PROBE_UNAUTHENTICATED, credential_refused, failure_cause, observed_auth_status
 from mcpscore.report_evidence import evidence_preview
 from mcpscore.rules.base import RuleSeverity
 from mcpscore.sarif import build_sarif
@@ -1678,12 +1680,32 @@ def log_throttled(throttled: dict) -> None:
     )
 
 
+class _SSETracebackFilter(logging.Filter):
+    """Reduce the SDK's traceback for a stream that is not valid SSE to one line with its cause."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        error = record.exc_info[1] if record.exc_info else None
+        if isinstance(error, SSEError):
+            record.msg = f"{record.getMessage()}: {failure_cause(error)}"
+            record.args = None
+            record.exc_info = None
+        return True
+
+
+_SSE_TRACEBACK_FILTER = _SSETracebackFilter()
+
+
 def configure_logging(*, verbose: bool = False) -> None:
     """Send logs to stderr, keeping per-request HTTP lines and debug detail for --verbose."""
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     logging.getLogger("mcpscore").setLevel(logging.DEBUG if verbose else logging.INFO)
     for name in ("httpx2", "httpcore2"):
         logging.getLogger(name).setLevel(logging.INFO if verbose else logging.WARNING)
+    sse_logger = logging.getLogger("mcp.client.sse")
+    if verbose:
+        sse_logger.removeFilter(_SSE_TRACEBACK_FILTER)
+    else:
+        sse_logger.addFilter(_SSE_TRACEBACK_FILTER)
 
 
 def main() -> None:

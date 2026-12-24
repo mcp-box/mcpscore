@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a partial audit, `server_instructions_tool_references` is skipped as
   `insufficient-data` instead of `not-applicable`: the instructions were
   never seen. Scores are unchanged.
+- The `listChanged` recommendations for tools, prompts and resources skip as
+  `not-applicable` when the server declares the feature but its list is empty.
+  SDKs declare features by default, so a tools-only server lost points for
+  prompts and resources it does not offer. Scores can move: a skipped rule
+  leaves both the score and the maximum.
+- When a server answers the SSE fallback with something other than an event
+  stream, the CLI prints one line with the cause instead of a Python
+  traceback. `-v` still shows the traceback.
 
 ## [1.37.0] - 2026-12-20
 
