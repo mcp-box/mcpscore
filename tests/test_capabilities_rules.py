@@ -1,6 +1,8 @@
 from dataclasses import replace
 
-from mcp_types import ResourcesCapability, Tool
+from mcp import Client
+from mcp.server import MCPServer
+from mcp_types import ResourcesCapability, ServerCapabilities, Tool
 from pydantic import BaseModel
 import pytest
 
@@ -225,6 +227,90 @@ class TestListChangedAdvisoryScope:
 
         assert rule.skip_reason(data) is None
         assert not rule.check(data).passed
+
+
+LIST_CHANGED_RULES = [
+    (CapabilityToolsListChangedRule, "tools"),
+    (CapabilityPromptsListChangedRule, "prompts"),
+    (CapabilityResourcesListChangedRule, "resources"),
+]
+
+
+def _declared(feature: str, *, list_changed: bool = False) -> ServerCapabilities:
+    return ServerCapabilities.model_validate({feature: {"listChanged": list_changed}})
+
+
+class TestListChangedOnAnEmptyCatalog:
+    """SDKs declare features by default, so an empty catalog is a feature the server does not offer."""
+
+    @pytest.mark.parametrize("list_changed", [True, False])
+    @pytest.mark.parametrize(("rule_cls", "feature"), LIST_CHANGED_RULES)
+    def test_declared_but_empty_is_not_applicable(self, rule_cls, feature: str, list_changed: bool):
+        data = AuditData(
+            capabilities=_declared(feature, list_changed=list_changed), resource_templates=[], **{feature: []}
+        )
+        assert rule_cls().skip_reason(data) == SKIP_REASON_NOT_APPLICABLE
+
+    @pytest.mark.parametrize(("rule_cls", "feature"), LIST_CHANGED_RULES)
+    def test_a_served_catalog_is_judged(self, rule_cls, feature: str):
+        data = AuditData(capabilities=_declared(feature), resource_templates=[], **{feature: [object()]})
+        assert rule_cls().skip_reason(data) is None
+
+    @pytest.mark.parametrize(("rule_cls", "feature"), LIST_CHANGED_RULES)
+    def test_a_failed_listing_is_judged(self, rule_cls, feature: str):
+        error = {feature: {"outcome": "rpc_error", "page_index": 0, "error_code": -32603}}
+        for items in (None, []):  # [] with an error is a catalog recovered on the stateless lifecycle.
+            data = AuditData(
+                capabilities=_declared(feature), resource_templates=[], listing_errors=error, **{feature: items}
+            )
+            assert rule_cls().skip_reason(data) is None
+
+    @pytest.mark.parametrize(("rule_cls", "feature"), LIST_CHANGED_RULES)
+    def test_a_listing_cut_short_is_judged(self, rule_cls, feature: str):
+        data = AuditData(
+            capabilities=_declared(feature),
+            resource_templates=[],
+            incomplete_listings=frozenset({feature}),
+            **{feature: []},
+        )
+        assert rule_cls().skip_reason(data) is None
+
+    def test_templates_count_as_resources(self):
+        data = AuditData(capabilities=_declared("resources"), resources=[], resource_templates=[object()])  # type: ignore[list-item]
+        assert CapabilityResourcesListChangedRule().skip_reason(data) is None
+
+    @pytest.mark.parametrize(("error_code", "expected"), [(-32601, SKIP_REASON_NOT_APPLICABLE), (-32603, None)])
+    def test_only_an_unimplemented_template_listing_means_no_templates(self, error_code: int, expected: str | None):
+        data = AuditData(
+            capabilities=_declared("resources"),
+            resources=[],
+            listing_errors={"resource_templates": {"outcome": "rpc_error", "page_index": 0, "error_code": error_code}},
+            incomplete_listings=frozenset({"resource_templates"}),
+        )
+        assert CapabilityResourcesListChangedRule().skip_reason(data) == expected
+
+    async def test_a_tools_only_sdk_server_is_judged_on_tools_alone(self):
+        """The SDK default this rule has to survive: every feature declared, only tools registered."""
+        server = MCPServer("tools-only")
+        server.add_tool(lambda: "pong", name="ping", description="Answer pong.")
+        async with Client(server, mode="legacy") as client:
+            capabilities = client.server_capabilities
+        assert capabilities is not None
+        assert capabilities.prompts is not None
+        assert capabilities.resources is not None
+        data = AuditData(
+            capabilities=capabilities,
+            tools=[Tool(name="ping", input_schema={"type": "object"})],
+            prompts=[],
+            resources=[],
+            resource_templates=[],
+        )
+        skipped = {feature: rule_cls().skip_reason(data) for rule_cls, feature in LIST_CHANGED_RULES}
+        assert skipped == {
+            "tools": None,
+            "prompts": SKIP_REASON_NOT_APPLICABLE,
+            "resources": SKIP_REASON_NOT_APPLICABLE,
+        }
 
 
 def test_declared_and_served_by_stateless_fallback_still_fails(capabilities_full):

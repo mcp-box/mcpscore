@@ -399,7 +399,9 @@ pass when the server declares `listChanged: true` for that
 declaration promises that the server sends a
 [`notifications/.../list_changed`](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#list-changed-notification)
 message whenever the list changes. If your catalog never changes after
-startup, leave the declaration out and accept the one point per list.
+startup, leave the declaration out and accept the one point per list. A list
+that comes back empty is skipped, so a server that offers only tools is
+judged on tools alone.
 Declaring it without sending the notifications makes clients cache a list
 that goes stale.
 
