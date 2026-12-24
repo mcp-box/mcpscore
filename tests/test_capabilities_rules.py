@@ -275,6 +275,11 @@ class TestListChangedOnAnEmptyCatalog:
         )
         assert rule_cls().skip_reason(data) is None
 
+    def test_an_empty_catalog_recovered_after_a_truncated_session_listing_is_judged(self):
+        """A repeated cursor leaves no listing error, and recovery clears the incomplete marker."""
+        data = AuditData(capabilities=_declared("tools"), tools=[], catalog_versions={"tools": "2026-07-28"})
+        assert CapabilityToolsListChangedRule().skip_reason(data) is None
+
     def test_templates_count_as_resources(self):
         data = AuditData(capabilities=_declared("resources"), resources=[], resource_templates=[object()])  # type: ignore[list-item]
         assert CapabilityResourcesListChangedRule().skip_reason(data) is None

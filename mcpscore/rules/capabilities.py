@@ -352,11 +352,15 @@ class CapabilityListChangedRule(CapabilityBaseRule):
 
 
 def _listed_empty(audit_data: AuditData, listing: str) -> bool:
-    """Whether *listing* was collected, completely and without an error, and has no items."""
+    """Whether the session served *listing* whole, without an error, and it has no items.
+
+    A catalog recovered on another lifecycle says nothing about what the session offers.
+    """
     return (
         getattr(audit_data, listing) == []
         and listing not in audit_data.listing_errors
         and listing not in audit_data.incomplete_listings
+        and listing not in audit_data.catalog_versions
     )
 
 
