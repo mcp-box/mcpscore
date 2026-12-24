@@ -6,6 +6,7 @@ from typing import Any
 from mcp_types import ServerCapabilities, Tool
 import pytest
 
+from mcpscore.mcp_auditor import MCPAuditor
 from mcpscore.rules import CLIENT_COMPAT_GROUP
 from mcpscore.rules.base import SKIP_REASON_INSUFFICIENT_DATA, SKIP_REASON_NOT_APPLICABLE, AuditData, RuleSeverity
 from mcpscore.rules.registry import create_all_rules
@@ -90,6 +91,16 @@ def test_text_limits_count_characters_not_bytes(char, length, passed):
 @pytest.mark.parametrize("instructions", [None, "", " \n"])
 def test_absent_instructions_are_not_applicable(instructions):
     assert RULES[INSTRUCTIONS].skip_reason(data(instructions=instructions)) == SKIP_REASON_NOT_APPLICABLE
+
+
+def test_partial_audit_reports_unobserved_evidence_as_insufficient():
+    """Without a session, neither the catalog nor the instructions were seen."""
+    auditor = MCPAuditor()
+    auditor.audit_data.partial = True
+    auditor._run_all_rules()
+    reasons = {skipped.rule_id: skipped.reason for skipped in auditor.skipped_rules}
+    for rule_id in [*RULES, "server_instructions_tool_references"]:
+        assert reasons[rule_id] == SKIP_REASON_INSUFFICIENT_DATA, rule_id
 
 
 def test_instructions_are_judged_without_a_tool_list():

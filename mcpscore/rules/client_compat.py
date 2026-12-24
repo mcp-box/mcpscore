@@ -20,6 +20,7 @@ from .base import (
     BaseRule,
     RuleResult,
     RuleSeverity,
+    requires_fields,
 )
 from .catalog_diagnostics import catalog_result, field_issue, pointer_token
 from .registry import register_rule
@@ -254,9 +255,10 @@ class ClientInstructionsLengthRule(BaseRule):
         """Skip a server that sends no instructions."""
         return None if (audit_data.instructions or "").strip() else SKIP_REASON_NOT_APPLICABLE
 
-    def check(self, audit_data: AuditData) -> RuleResult:
+    @requires_fields("instructions")
+    def check(self, instructions: str | None) -> RuleResult:  # type: ignore[override]
         """Low check: Compare the length of the instructions with the limit."""
-        length = len(audit_data.instructions or "")
+        length = len(instructions or "")
         passed = length <= MAX_TEXT_CHARS
         return catalog_result(
             rule_name=self.rule_name,
