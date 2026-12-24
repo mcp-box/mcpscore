@@ -289,6 +289,17 @@ class TestListChangedOnAnEmptyCatalog:
         )
         assert CapabilityResourcesListChangedRule().skip_reason(data) == expected
 
+    @pytest.mark.parametrize("first_page", [[], [object()]])
+    def test_a_template_listing_that_fails_on_a_later_page_is_judged(self, first_page: list):
+        data = AuditData(
+            capabilities=_declared("resources"),
+            resources=[],
+            resource_templates=first_page,
+            listing_errors={"resource_templates": {"outcome": "rpc_error", "page_index": 1, "error_code": -32601}},
+            incomplete_listings=frozenset({"resource_templates"}),
+        )
+        assert CapabilityResourcesListChangedRule().skip_reason(data) is None
+
     async def test_a_tools_only_sdk_server_is_judged_on_tools_alone(self):
         """The SDK default this rule has to survive: every feature declared, only tools registered."""
         server = MCPServer("tools-only")

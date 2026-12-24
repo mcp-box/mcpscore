@@ -566,9 +566,11 @@ class CapabilityResourcesListChangedRule(CapabilityListChangedRule):
     def _serves_nothing(self, audit_data: AuditData) -> bool:
         """Count templates as resources; a server without the optional template listing has none."""
         templates_error = audit_data.listing_errors.get("resource_templates", {})
-        no_templates = (
-            _listed_empty(audit_data, "resource_templates") or templates_error.get("error_code") == METHOD_NOT_FOUND
+        # None means the first page failed; a later failure leaves the templates already read.
+        not_implemented = (
+            audit_data.resource_templates is None and templates_error.get("error_code") == METHOD_NOT_FOUND
         )
+        no_templates = not_implemented or _listed_empty(audit_data, "resource_templates")
         return _listed_empty(audit_data, "resources") and no_templates
 
     def _check_capabilities(self, capabilities: ServerCapabilities) -> RuleResult:
