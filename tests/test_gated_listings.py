@@ -284,6 +284,20 @@ async def test_a_malformed_stateless_catalog_is_judged_behind_a_gated_session_li
     assert _verdicts(auditor).get(CAPABILITY_RULES["tools/list"]) is (False if judged else None)
 
 
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_stateless_refusal_is_a_gate_whatever_its_body(probes: dict[str, ProbeResult], status: int) -> None:
+    probes[PROBE_DISCOVER] = ProbeResult(PROBE_DISCOVER, ProbeOutcome.SUPPORTED, {}, payload={"capabilities": {}})
+    probes[PROBE_STATELESS_LIST] = ProbeResult(
+        PROBE_STATELESS_LIST, ProbeOutcome.UNSUPPORTED, {"http_status": status}, payload={}
+    )
+
+    auditor = await _audit({"tools/list"}, _oauth_refusal(401))
+
+    assert auditor.audit_data.partial is True
+    assert auditor.audit_data.listing_errors["tools"]["credential_refusal"] is True
+    assert CAPABILITY_RULES["tools/list"] not in _verdicts(auditor)
+
+
 async def test_a_sent_credential_equal_to_a_listing_name_does_not_break_the_outcome(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

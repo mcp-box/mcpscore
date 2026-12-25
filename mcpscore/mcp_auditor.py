@@ -574,7 +574,7 @@ class MCPAuditor:
         stateless = probes.get(PROBE_STATELESS_LIST)
         # A result without a tools array is still read when the server speaks the modern lifecycle, so that it is
         # reported as an invalid catalog. From a legacy-only server it says nothing about the catalog.
-        if stateless is None or stateless.payload is None:
+        if stateless is None or stateless.payload is None or probe_gated(stateless):
             return
         if stateless.outcome is not ProbeOutcome.SUPPORTED and not has_modern_support(probes):
             return
