@@ -64,7 +64,7 @@ from .probes import (
     throttled_result,
 )
 from .redirects import REFUSED_DOWNGRADE, REFUSED_TOO_MANY, RefusedRedirect, send_within_origin, unfollowed_redirect
-from .sdk_errors import is_sdk_timeout
+from .sdk_errors import is_sdk_timeout, refuses_credential
 from .session_reads import SESSION_READ_LIMIT, cap_body
 from .skills import SKILLS_EXTENSION, HTTPRefusedCallError, UnreadAnswerError
 from .throttling import THROTTLED_STATUSES
@@ -577,7 +577,7 @@ def _refused_for_credential(exc: MCPError, status: int | None) -> bool:
     """
     if status in THROTTLED_STATUSES:
         return False
-    return status in AUTH_GATED_STATUSES or is_credential_challenge(exc.error.model_dump())
+    return status in AUTH_GATED_STATUSES or refuses_credential(exc)
 
 
 def _gated_cursor_result(probe_id: str, details: dict[str, Any]) -> ProbeResult:

@@ -29,11 +29,16 @@ from mcp_types import CONNECTION_CLOSED
 from pydantic import ValidationError
 import yaml
 
-from .credential_challenge import is_credential_challenge
 from .html_text import unescape
 from .pacing import paced_timeout
 from .report_evidence import report_evidence
-from .sdk_errors import CONNECTION_CLOSED_REASON, SESSION_LOST_REASON, is_sdk_timeout, unanswered_reason
+from .sdk_errors import (
+    CONNECTION_CLOSED_REASON,
+    SESSION_LOST_REASON,
+    is_sdk_timeout,
+    refuses_credential,
+    unanswered_reason,
+)
 from .throttling import THROTTLED_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -683,7 +688,7 @@ def rpc_error(exc: Exception) -> dict[str, Any]:
         return {"outcome": "throttled", "http_status": status}
     # A refusal naming a missing credential never reached the method, like a 401, at whatever status it came.
     if (isinstance(status, int) and status in GATED_STATUSES) or (
-        isinstance(exc, MCPError) and is_credential_challenge(exc.error.model_dump())
+        isinstance(exc, MCPError) and refuses_credential(exc)
     ):
         return {"outcome": "gated", **with_status}
     if isinstance(status, int):

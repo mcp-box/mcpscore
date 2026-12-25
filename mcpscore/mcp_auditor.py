@@ -613,9 +613,9 @@ class MCPAuditor:
             return None
 
     def _skipped_for_partial(self, rule: BaseRule) -> bool:
-        """Whether a rule must be skipped in a partial audit (no server session).
+        """Whether a rule must be skipped in a partial audit that opened no server session.
 
-        A partial audit never established a session, so any rule whose every
+        Such an audit never collected session data, so any rule whose every
         ``@requires_*`` field went uncollected (all ``None``) cannot judge and
         must be skipped as insufficient-data — otherwise it would pass or fail
         the server on absent data (e.g. the error-response rules auto-pass on a
@@ -623,7 +623,7 @@ class MCPAuditor:
         have data to work with (e.g. TLS, which has the url) run normally, and
         full-data rules (auth-posture) gate themselves via skip_reason.
         """
-        if not self.audit_data.partial:
+        if not self.audit_data.partial or self.audit_data.session_protocol_version is not None:
             return False
         names = self._required_fields(rule)
         if not names or "full_data" in names:

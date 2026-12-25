@@ -173,6 +173,7 @@ async def test_a_gated_tools_listing_makes_the_audit_partial(refuse: Refusal, ca
     assert {CAPABILITY_RULES["tools/list"], CURSOR_RULES["tools/list"]} <= skipped
     # What the open session showed is still judged.
     assert verdicts["server_name_present"] is True
+    assert verdicts["server_instructions_present"] is False
     assert verdicts[CAPABILITY_RULES["resources/list"]] is True
     assert "server_exposes_primitive" in skipped
     assert "catalog_no_embedded_secrets" not in skipped
@@ -223,6 +224,19 @@ async def test_a_listing_that_breaks_without_naming_a_credential_still_fails(sta
         assert verdicts[CAPABILITY_RULES[method]] is False
         assert verdicts[CURSOR_RULES[method]] is False
     assert all("credential_refusal" not in error for error in auditor.audit_data.listing_errors.values())
+
+
+async def test_an_unparsable_answer_quoting_a_credential_word_still_fails() -> None:
+    def not_json_rpc(_body: dict[str, Any]) -> httpx2.Response:
+        return httpx2.Response(200, json={"error": "Unauthorized"})
+
+    auditor = await _audit({"tools/list"}, not_json_rpc)
+
+    verdicts = _verdicts(auditor)
+    assert auditor.audit_data.partial is False
+    assert "credential_refusal" not in auditor.audit_data.listing_errors["tools"]
+    assert verdicts[CAPABILITY_RULES["tools/list"]] is False
+    assert verdicts[CURSOR_RULES["tools/list"]] is False
 
 
 def test_a_throttled_listing_is_not_a_gate_even_when_it_names_a_credential() -> None:
