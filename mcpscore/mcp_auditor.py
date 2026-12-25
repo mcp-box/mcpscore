@@ -570,8 +570,13 @@ class MCPAuditor:
         legacy_partial = self.audit_data.tools is not None
         if legacy_partial and "tools" not in self.audit_data.incomplete_listings:
             return
-        stateless = (self.audit_data.probes or {}).get(PROBE_STATELESS_LIST)
-        if stateless is None or stateless.outcome is not ProbeOutcome.SUPPORTED or stateless.payload is None:
+        probes = self.audit_data.probes or {}
+        stateless = probes.get(PROBE_STATELESS_LIST)
+        # A result without a tools array is still read when the server speaks the modern lifecycle, so that it is
+        # reported as an invalid catalog. From a legacy-only server it says nothing about the catalog.
+        if stateless is None or stateless.payload is None:
+            return
+        if stateless.outcome is not ProbeOutcome.SUPPORTED and not has_modern_support(probes):
             return
         # Without the mandatory resultType completeness stays unproven (the
         # readiness_2026_result_type rule reports the omission itself); an

@@ -244,21 +244,30 @@ async def test_a_primitive_seen_beside_gated_tools_is_scored(refuse: Refusal, mo
     assert _verdicts(auditor)["server_exposes_primitive"] is True
 
 
+@pytest.mark.parametrize(
+    ("payload", "outcome"),
+    [
+        ({"tools": [{"description": "no name"}]}, ProbeOutcome.SUPPORTED),
+        ({"tools": {"echo": TOOL}}, ProbeOutcome.UNSUPPORTED),
+        ({}, ProbeOutcome.UNSUPPORTED),
+    ],
+    ids=["invalid-item", "not-an-array", "missing"],
+)
+@pytest.mark.parametrize("modern", [True, False])
 async def test_a_malformed_stateless_catalog_is_judged_behind_a_gated_session_listing(
-    probes: dict[str, ProbeResult],
+    probes: dict[str, ProbeResult], payload: dict[str, Any], outcome: ProbeOutcome, modern: bool
 ) -> None:
-    probes[PROBE_STATELESS_LIST] = ProbeResult(
-        PROBE_STATELESS_LIST,
-        ProbeOutcome.SUPPORTED,
-        {"result_type": "complete"},
-        payload={"resultType": "complete", "tools": [{"description": "no name"}]},
-    )
+    if modern:
+        probes[PROBE_DISCOVER] = ProbeResult(PROBE_DISCOVER, ProbeOutcome.SUPPORTED, {}, payload={"capabilities": {}})
+    probes[PROBE_STATELESS_LIST] = ProbeResult(PROBE_STATELESS_LIST, outcome, {}, payload=payload)
 
     auditor = await _audit({"tools/list"}, _oauth_refusal(401))
 
-    assert auditor.audit_data.partial is False
-    assert auditor.audit_data.listing_errors["tools"]["outcome"] == "invalid_response"
-    assert _verdicts(auditor)[CAPABILITY_RULES["tools/list"]] is False
+    # A malformed result from a server that shows no modern support says nothing about its catalog.
+    judged = modern or outcome is ProbeOutcome.SUPPORTED
+    assert auditor.audit_data.partial is not judged
+    assert (auditor.audit_data.listing_errors["tools"]["outcome"] == "invalid_response") is judged
+    assert _verdicts(auditor).get(CAPABILITY_RULES["tools/list"]) is (False if judged else None)
 
 
 async def test_a_sent_credential_equal_to_a_listing_name_does_not_break_the_outcome(
