@@ -20,6 +20,7 @@ from mcpscore.probes import (
     ProbeOutcome,
     ProbeResult,
     not_applicable_results,
+    run_all_probes,
 )
 from mcpscore.tls import async_client
 
@@ -116,13 +117,13 @@ def probes(monkeypatch: pytest.MonkeyPatch) -> dict[str, ProbeResult]:
     """Keep the audit off the network; a test may add what the stateless probes observed."""
     results = not_applicable_results(reason="unset")
 
-    async def run_all_probes(url: str, client: Any = None, headers: Any = None) -> dict[str, ProbeResult]:
+    async def stub_probes(url: str, client: Any = None, headers: Any = None) -> dict[str, ProbeResult]:
         return results
 
     async def tls_version(url: str) -> str:
         return "TLSv1.3"
 
-    monkeypatch.setattr(mcp_auditor, "run_all_probes", run_all_probes)
+    monkeypatch.setattr(mcp_auditor, "run_all_probes", stub_probes)
     monkeypatch.setattr(MCPAuditor, "_probe_tls_version", staticmethod(tls_version))
     return results
 
@@ -296,6 +297,26 @@ async def test_a_stateless_refusal_is_a_gate_whatever_its_body(probes: dict[str,
     assert auditor.audit_data.partial is True
     assert auditor.audit_data.listing_errors["tools"]["credential_refusal"] is True
     assert CAPABILITY_RULES["tools/list"] not in _verdicts(auditor)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_refused_probe_never_yields_a_result_or_a_primitive(
+    probes: dict[str, ProbeResult], status: int
+) -> None:
+    def refusing(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content or b"{}") if request.method == "POST" else {}
+        result = {"supportedVersions": ["2026-07-28"], "resultType": "complete", "tools": [TOOL]}
+        return httpx2.Response(status, json={"jsonrpc": "2.0", "id": body.get("id"), "result": result})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(refusing)) as client:
+        probes.update(await run_all_probes(URL, client=client, fresh_client=client))
+
+    for probe_id in (PROBE_DISCOVER, PROBE_STATELESS_LIST):
+        assert probes[probe_id].outcome is ProbeOutcome.UNSUPPORTED
+        assert probes[probe_id].payload is None
+    auditor = await _audit({"tools/list"}, _oauth_refusal(status))
+    assert auditor.audit_data.partial is True
+    assert "server_exposes_primitive" not in _verdicts(auditor)
 
 
 async def test_a_sent_credential_equal_to_a_listing_name_does_not_break_the_outcome(

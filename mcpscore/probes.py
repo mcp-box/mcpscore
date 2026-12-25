@@ -381,6 +381,9 @@ class _ProbeResponse:
 
     @property
     def result(self) -> dict[str, Any] | None:
+        """The JSON-RPC result object; None on HTTP 401/403, whose body is never the method's answer."""
+        if self.status_code in AUTH_GATED_STATUSES:
+            return None
         result = self.payload.get("result") if isinstance(self.payload, dict) else None
         return result if isinstance(result, dict) else None
 
