@@ -566,6 +566,10 @@ def find_credential_challenge(exc: BaseException) -> MCPError | None:
     return None
 
 
+_UNOBSERVED_STATUSES = THROTTLED_STATUSES | AUTH_GATED_STATUSES
+"""HTTP statuses that settle a call on their own: throttled or gated, whether or not the body was read."""
+
+
 def _refused_for_credential(exc: MCPError, status: int | None) -> bool:
     """Whether a failed call was stopped by a gate: HTTP 401/403, or a JSON-RPC error refusing a credential.
 
@@ -574,6 +578,12 @@ def _refused_for_credential(exc: MCPError, status: int | None) -> bool:
     if status in THROTTLED_STATUSES:
         return False
     return status in AUTH_GATED_STATUSES or is_credential_challenge(exc.error.model_dump())
+
+
+def _gated_cursor_result(probe_id: str, details: dict[str, Any]) -> ProbeResult:
+    """Return the result of an invalid-cursor probe whose listing was refused for a credential."""
+    reason = "listing was refused for a credential; cursor validation not observable"
+    return ProbeResult(probe_id, ProbeOutcome.NOT_APPLICABLE, {**details, "credential_refusal": True, "reason": reason})
 
 
 def extract_http_status(exc: BaseException) -> int | None:
@@ -1558,20 +1568,14 @@ class MCPClient:
                         },
                     )
                 if _refused_for_credential(exc, status):
-                    return ProbeResult(
-                        probe_id,
-                        ProbeOutcome.NOT_APPLICABLE,
-                        {
-                            "error_code": exc.code,
-                            **({"http_status": status} if isinstance(status, int) else {}),
-                            "credential_refusal": True,
-                            "reason": "listing was refused for a credential; cursor validation not observable",
-                        },
-                    )
+                    with_status = {"http_status": status} if isinstance(status, int) else {}
+                    return _gated_cursor_result(probe_id, {"error_code": exc.code, **with_status})
                 outcome = ProbeOutcome.SUPPORTED if exc.code == ERROR_INVALID_PARAMS else ProbeOutcome.UNSUPPORTED
                 return ProbeResult(probe_id, outcome, {"error_code": exc.code})
             except TimeoutError:
-                if (status := self._throttled_before_timeout(LISTING_METHODS[listing_name])) is not None:
+                if (status := self._refusal_before_timeout(LISTING_METHODS[listing_name])) is not None:
+                    if status in AUTH_GATED_STATUSES:
+                        return _gated_cursor_result(probe_id, {"http_status": status})
                     return throttled_result(probe_id, status)
                 return ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": "TimeoutError"})
             except Exception as exc:  # noqa: BLE001 — probes never abort an audit
@@ -1599,7 +1603,7 @@ class MCPClient:
         except MCPError as exc:
             raise self._with_http_status(exc, method, params) from exc
         except TimeoutError:
-            raise self._throttled_timeout(method, params) from None
+            raise self._call_timeout(method, params) from None
         return dict(result.model_extra or {})
 
     @staticmethod
@@ -1628,12 +1632,12 @@ class MCPClient:
     async def _cap_answer(self, response: httpx2.Response) -> None:
         """Bound the answer body's read, and remember the call whose answer was cut off.
 
-        A throttled answer is not remembered: its status, not its body, is what the call reports.
+        A throttled or gated answer is not remembered: its status, not its body, is what the call reports.
         """
         key = await self._request_key(response.request)
 
         def record() -> None:
-            if key is not None and response.status_code not in THROTTLED_STATUSES:
+            if key is not None and response.status_code not in _UNOBSERVED_STATUSES:
                 self._unread_calls.add(key)
 
         cap_body(response, record)
@@ -1653,14 +1657,14 @@ class MCPClient:
         else:
             self._refused_calls.pop(key, None)
 
-    def _throttled_before_timeout(self, method: str, params: Any = None) -> int | None:
-        """Return the throttled status a call recorded before its deadline fired, None if it recorded none."""
+    def _refusal_before_timeout(self, method: str, params: Any = None) -> int | None:
+        """Return the throttled or gated status a call got before its deadline fired, None if it got neither."""
         status = self._refused_calls.pop(_call_key(method, params), None)
-        return status if status in THROTTLED_STATUSES else None
+        return status if status in _UNOBSERVED_STATUSES else None
 
-    def _throttled_timeout(self, method: str, params: Any) -> Exception:
-        """Return the error for a call whose deadline fired: its throttled status if it had one, else a timeout."""
-        if (status := self._throttled_before_timeout(method, params)) is None:
+    def _call_timeout(self, method: str, params: Any) -> Exception:
+        """Return the error for a call whose deadline fired: its throttled or gated status, else a timeout."""
+        if (status := self._refusal_before_timeout(method, params)) is None:
             return TimeoutError()
         return HTTPRefusedCallError(MCPError(INTERNAL_ERROR, "Server returned an error response"), status)
 
@@ -1690,7 +1694,7 @@ class MCPClient:
         except MCPError as exc:
             raise self._with_http_status(exc, "resources/read", {"uri": uri}) from exc
         except TimeoutError:
-            raise self._throttled_timeout("resources/read", {"uri": uri}) from None
+            raise self._call_timeout("resources/read", {"uri": uri}) from None
         return [item.model_dump(by_alias=True, mode="json", exclude_none=True) for item in result.contents]
 
     async def _list_all_pages(
@@ -1752,21 +1756,23 @@ class MCPClient:
                 if isinstance(exc, MCPError):
                     # Before the timeout check: an answer that came with an HTTP status was never a timeout.
                     exc = self._with_http_status(exc, LISTING_METHODS[listing_name], None)
-                throttled_status = (
-                    self._throttled_before_timeout(LISTING_METHODS[listing_name])
+                refused_status = (
+                    self._refusal_before_timeout(LISTING_METHODS[listing_name])
                     if isinstance(exc, TimeoutError)
                     else None
                 )
                 if isinstance(exc, ValidationError):
                     error.update(validation_diagnostics(exc))
                     logger.warning("Invalid %s catalog response; see collection diagnostics", listing_name)
-                elif throttled_status is not None:
+                elif refused_status is not None:
                     # The deadline fired after the server's refusal arrived: report the refusal, not silence.
-                    error.update(outcome="timeout", http_status=throttled_status)
+                    error.update(outcome="timeout", http_status=refused_status)
+                    if refused_status in AUTH_GATED_STATUSES:
+                        error["credential_refusal"] = True
                     logger.warning(
                         "Stopped listing %s: the server answered HTTP %d (%d page(s) collected)",
                         listing_name,
-                        throttled_status,
+                        refused_status,
                         page_number,
                     )
                 elif isinstance(exc, TimeoutError) and page_bound < REQUEST_TIMEOUT_S:
