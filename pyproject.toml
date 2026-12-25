@@ -72,6 +72,8 @@ classifiers = [
 dependencies = [
     "mcp==2.4.0",
     "httpx2>=2.10.0",
+    # 0.10.5 is the first version that locks the TLS context during a handshake (mcpscore/tls.py).
+    "truststore>=0.10.5; sys_platform != 'emscripten'",
     "jsonschema>=4.21",
     "referencing>=0.28",
     "markdown-it-py>=4.0",

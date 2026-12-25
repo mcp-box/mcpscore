@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was judged, so the score is not comparable to a full audit's, readiness is
   not counted in it, and `--fail-under` fails until you pass a credential
   that can list the tools.
+- **A new `httpx2` or `truststore` release can no longer break an install by
+  moving a private name.** mcpscore imported a private `httpx2` function at
+  startup and changed a private `truststore` attribute on macOS and Windows.
+  It now uses only their public API, and requires `truststore` 0.10.5 or
+  later, which serializes TLS handshakes itself.
 
 ## [1.38.0] - 2026-12-24
 
