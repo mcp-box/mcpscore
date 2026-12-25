@@ -183,9 +183,17 @@ class SmokeReport:
         return self._count(SmokeVerdict.SKIP)
 
     @property
+    def catalog_tools(self) -> frozenset[str]:
+        """Names of the server's own tools, each of which gets a structured-content check.
+
+        The checks a configuration names tools for can also carry a name the server does not list.
+        """
+        return frozenset(c.tool_name for c in self.checks if c.check_id == CHECK_STRUCTURED_CONTENT and c.tool_name)
+
+    @property
     def tools_total(self) -> int:
-        """Number of distinct tools the checks looked at."""
-        return len({check.tool_name for check in self.checks if check.tool_name is not None})
+        """Number of distinct tools in the server's catalog."""
+        return len(self.catalog_tools)
 
     @property
     def tools_called(self) -> int:
@@ -747,17 +755,18 @@ async def run_smoke_checks(
 
     """
     report = SmokeReport(executed=True, call_all=call_all)
-    samples = dict(sample_arguments or {})
+    samples = sample_arguments or {}
+    # Answers by tool name, so a name listed twice in the catalog is still called with its sample only once.
+    answers: dict[str, _Answer] = {}
     for tool in tools or []:
-        sample = None
-        # Popped, so a name listed twice in the catalog is still called with the sample only once.
-        if (arguments := samples.pop(tool.name, None)) is not None:
-            sample = await _call_tool(session, tool, arguments)
-            if annotate_error is not None and isinstance(sample.value, MCPError):
-                sample = _Answer(annotate_error(sample.value, tool.name))
-            report.checks.append(_judge_sample_call(tool, sample))
+        if tool.name in samples and tool.name not in answers:
+            answer = await _call_tool(session, tool, samples[tool.name])
+            if annotate_error is not None and isinstance(answer.value, MCPError):
+                answer = _Answer(annotate_error(answer.value, tool.name))
+            answers[tool.name] = answer
+            report.checks.append(_judge_sample_call(tool, answer))
         skip_reason = _tool_skip_reason(tool, call_all=call_all)
-        report.checks.append(await _check_structured_content(session, tool, skip_reason, sample))
+        report.checks.append(await _check_structured_content(session, tool, skip_reason, answers.get(tool.name)))
     report.checks.extend(
         SmokeCheckResult(
             CHECK_SAMPLE_ARGUMENTS,
@@ -767,10 +776,11 @@ async def run_smoke_checks(
             {"basis": BASIS_SAMPLE_ARGUMENTS},
         )
         for name in samples
+        if name not in answers
     )
     for tool in tools or []:
         skip_reason = _tool_skip_reason(tool, call_all=call_all)
-        if skip_reason is not None and tool.name in (sample_arguments or {}):
+        if skip_reason is not None and tool.name in samples:
             skip_reason = _SAMPLE_ONLY_SKIP_REASON
         report.checks.append(await _check_invalid_arguments(session, tool, skip_reason))
     if tools is None or not catalog_complete:

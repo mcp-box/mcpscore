@@ -9,12 +9,14 @@ in test_smoke_stdio_e2e.py against a fixture server.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from mcp.shared.exceptions import MCPError
 from mcp_types import REQUEST_TIMEOUT, CallToolResult, TextContent, Tool, ToolAnnotations
 import pytest
 
+from mcpscore.cli import log_smoke_outcome
 from mcpscore.skills import HTTPRefusedCallError, UnreadAnswerError
 from mcpscore.smoke import (
     CHECK_INVALID_ARGUMENTS,
@@ -954,17 +956,35 @@ class TestSampleArguments:
         assert "not in the server's tool catalog" in sample.message
         assert "raeder" not in [name for name, _ in session.calls]
 
-    async def test_a_name_listed_twice_is_sampled_once(self) -> None:
-        writer = Tool(name="writer", input_schema={"type": "object"})
-        session = FakeSession()
+    async def test_a_name_listed_twice_is_called_once_and_both_entries_judge_that_answer(self) -> None:
+        tool = read_only_tool(output_schema=OUTPUT_SCHEMA)
+        session = FakeSession({"reader": _text_result("ok", structured={"result": "ok"})})
 
         report = await run_smoke_checks(
             session,  # type: ignore[arg-type]
-            [writer, writer],
+            [tool, tool],
             call_all=False,
             catalog_complete=True,
-            sample_arguments={"writer": {}},
+            sample_arguments={"reader": {"q": "x"}},
         )
 
-        assert [name for name, _ in session.calls].count("writer") == 1
+        assert [args for name, args in session.calls if name == "reader"] == [{"q": "x"}, {"q": 42}, {"q": 42}]
         assert len([c for c in report.checks if c.check_id == CHECK_SAMPLE_ARGUMENTS]) == 1
+        structured = [c.verdict for c in report.checks if c.check_id == CHECK_STRUCTURED_CONTENT]
+        assert structured == [SmokeVerdict.PASS, SmokeVerdict.PASS]
+
+    async def test_a_misspelled_name_does_not_count_as_a_tool(self, caplog: pytest.LogCaptureFixture) -> None:
+        report = await run_smoke_checks(
+            FakeSession(),  # type: ignore[arg-type]
+            [read_only_tool()],
+            call_all=False,
+            catalog_complete=True,
+            sample_arguments={"raeder": {}},
+        )
+        report.checks.append(SmokeCheckResult("smoke_network_boundary", SmokeVerdict.SKIP, "not listed", "fecth"))
+
+        with caplog.at_level(logging.INFO):
+            log_smoke_outcome(report)
+
+        assert (report.tools_called, report.tools_total) == (1, 1)
+        assert "plus the" not in caplog.text

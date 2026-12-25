@@ -1147,7 +1147,8 @@ def log_smoke_outcome(smoke: SmokeReport) -> None:
             (CHECK_FILESYSTEM_BOUNDARY, "filesystem"),
             (CHECK_NETWORK_BOUNDARY, "network"),
         ):
-            consented = sorted({c.tool_name for c in smoke.checks if c.check_id == check_id and c.tool_name})
+            named = {c.tool_name for c in smoke.checks if c.check_id == check_id and c.tool_name}
+            consented = sorted(named & smoke.catalog_tools)
             if consented:
                 scope += f", plus the [smoke.{table}] tools {', '.join(consented)}"
     logger.info(
