@@ -198,7 +198,7 @@ async def test_a_refused_credential_is_named_as_the_cause() -> None:
 
 
 async def test_a_gated_session_listing_served_statelessly_keeps_the_audit_full(
-    probes: dict[str, ProbeResult],
+    probes: dict[str, ProbeResult], caplog: pytest.LogCaptureFixture
 ) -> None:
     probes[PROBE_DISCOVER] = ProbeResult(PROBE_DISCOVER, ProbeOutcome.SUPPORTED, {}, payload={"capabilities": {}})
     probes[PROBE_STATELESS_LIST] = ProbeResult(
@@ -212,6 +212,10 @@ async def test_a_gated_session_listing_served_statelessly_keeps_the_audit_full(
 
     assert auditor.audit_data.partial is False
     assert [tool.name for tool in auditor.audit_data.tools or []] == ["echo"]
+    with caplog.at_level(logging.INFO, logger="mcpscore"):
+        log_audit_outcome(auditor)
+    assert "the items judged come from the 2026-07-28 stateless listing" in caplog.text
+    assert "so checks that need them were skipped" not in caplog.text
     assert CAPABILITY_RULES["tools/list"] in {rule.rule_id for rule in auditor.skipped_rules}
 
 
@@ -332,7 +336,7 @@ async def test_a_sent_credential_equal_to_a_listing_name_does_not_break_the_outc
 
 def test_a_later_page_refusal_is_not_reported_as_a_skipped_listing(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.INFO, logger="mcpscore"):
-        log_gated_listings({"tools": {"outcome": "rpc_error", "page_index": 1, "credential_refusal": True}})
+        log_gated_listings({"tools": {"outcome": "rpc_error", "page_index": 1, "credential_refusal": True}}, {})
 
     assert "refused a later page of tools/list for a credential; only the items listed before it" in caplog.text
     assert "skipped" not in caplog.text

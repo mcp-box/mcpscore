@@ -1048,7 +1048,7 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             "Readiness for MCP %s: not assessed (no usable probe observations)",
             spec["readiness_target"],
         )
-    log_gated_listings(report.get("listing_errors", {}))
+    log_gated_listings(report.get("listing_errors", {}), spec.get("catalog_versions", {}))
     skills = report.get("skills")
     if skills:
         openai = skills["openai_import"]
@@ -1092,14 +1092,26 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
         )
 
 
-def log_gated_listings(listing_errors: dict[str, dict[str, Any]]) -> None:
-    """Name the listings refused for a credential: whole, or from a later page on, whose earlier items were judged."""
+def log_gated_listings(listing_errors: dict[str, dict[str, Any]], catalog_versions: dict[str, str]) -> None:
+    """Name the listings the session refused for a credential, and say what was judged instead, if anything.
+
+    A listing is refused whole, or from a later page on, or the stateless lifecycle served its catalog.
+    """
     whole: list[str] = []
     later: list[str] = []
     for name, error in listing_errors.items():
         if error.get("credential_refusal"):
             # A name can come back redacted, when it contains a credential the caller sent.
-            (later if error.get("page_index") else whole).append(LISTING_METHODS.get(name, name))
+            method = LISTING_METHODS.get(name, name)
+            if name in catalog_versions:
+                logger.info(
+                    "Gated session listing: the server refused %s for a credential; the items judged come from the "
+                    "%s stateless listing.",
+                    method,
+                    catalog_versions[name],
+                )
+            else:
+                (later if error.get("page_index") else whole).append(method)
     if whole:
         logger.info(
             "Gated listings (not scored): the server refused %s for a credential, so checks that need them were "
