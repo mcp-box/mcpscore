@@ -11,7 +11,7 @@ import httpx2
 import pytest
 
 from mcpscore import mcp_auditor
-from mcpscore.cli import incomplete_audit, log_audit_outcome
+from mcpscore.cli import incomplete_audit, log_audit_outcome, log_gated_listings
 from mcpscore.mcp_auditor import MCPAuditor
 from mcpscore.mcp_client import MCPClient
 from mcpscore.probes import (
@@ -328,3 +328,11 @@ async def test_a_sent_credential_equal_to_a_listing_name_does_not_break_the_outc
         log_audit_outcome(auditor)
 
     assert "the server refused [redacted] for a credential" in caplog.text
+
+
+def test_a_later_page_refusal_is_not_reported_as_a_skipped_listing(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="mcpscore"):
+        log_gated_listings({"tools": {"outcome": "rpc_error", "page_index": 1, "credential_refusal": True}})
+
+    assert "refused a later page of tools/list for a credential; only the items listed before it" in caplog.text
+    assert "skipped" not in caplog.text

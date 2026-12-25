@@ -1048,16 +1048,7 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             "Readiness for MCP %s: not assessed (no usable probe observations)",
             spec["readiness_target"],
         )
-    # A name can come back redacted, when it contains a credential the caller sent.
-    gated: list[str] = [
-        name for name, error in report.get("listing_errors", {}).items() if error.get("credential_refusal")
-    ]
-    if gated:
-        logger.info(
-            "Gated listings (not scored): the server refused %s for a credential, so checks that need them were "
-            "skipped.",
-            ", ".join(LISTING_METHODS.get(name, name) for name in gated),
-        )
+    log_gated_listings(report.get("listing_errors", {}))
     skills = report.get("skills")
     if skills:
         openai = skills["openai_import"]
@@ -1098,6 +1089,28 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             "spec-following clients cannot prompt for the credential; users %s.",
             describe_gate(challenge["http_status"], challenge, " with "),
             configure.replace("configure", "must configure", 1),
+        )
+
+
+def log_gated_listings(listing_errors: dict[str, dict[str, Any]]) -> None:
+    """Name the listings refused for a credential: whole, or from a later page on, whose earlier items were judged."""
+    whole: list[str] = []
+    later: list[str] = []
+    for name, error in listing_errors.items():
+        if error.get("credential_refusal"):
+            # A name can come back redacted, when it contains a credential the caller sent.
+            (later if error.get("page_index") else whole).append(LISTING_METHODS.get(name, name))
+    if whole:
+        logger.info(
+            "Gated listings (not scored): the server refused %s for a credential, so checks that need them were "
+            "skipped.",
+            ", ".join(whole),
+        )
+    if later:
+        logger.info(
+            "Incomplete listings: the server refused a later page of %s for a credential; only the items listed "
+            "before it were judged.",
+            ", ".join(later),
         )
 
 
