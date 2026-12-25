@@ -2022,7 +2022,7 @@ def test_spaced_call_detection_is_linear(tail: str) -> None:
     assert r"[ \t]*)?[ \t]*\)" not in pattern
     start = time.perf_counter()
     cross_tool_classes("Use other tools like search_files (" + tail, DRIVE_LISTED)
-    assert time.perf_counter() - start < 10.0  # a CI runner can be 15 times slower than a laptop
+    assert time.perf_counter() - start < 5.0  # a CI runner can be 15 times slower than a laptop
 
 
 @pytest.mark.parametrize(
@@ -2040,7 +2040,7 @@ def test_spaced_call_detection_is_linear(tail: str) -> None:
 def test_quote_pairing_and_call_arguments_are_linear(tail: str) -> None:
     start = time.perf_counter()
     cross_tool_classes("Use other tools like search_files and " + tail, DRIVE_LISTED)
-    assert time.perf_counter() - start < 10.0  # a CI runner can be 15 times slower than a laptop
+    assert time.perf_counter() - start < 5.0  # a CI runner can be 15 times slower than a laptop
 
 
 def test_call_arguments_are_skipped_without_rescanning() -> None:
