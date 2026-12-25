@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
+import importlib
 from pathlib import Path
 import ssl
 import sys
@@ -347,54 +349,123 @@ class TestSerializationUnderContention:
         assert context._context_lock.locked() is False
 
 
-class TestHandshakeVerificationIsSerialized:
-    """truststore verifies inside do_handshake using the context's flags; wrap_bio toggles them."""
+class TestTruststoreLocksTheHandshake:
+    """What the truststore version floor buys: a handshake reads the context's flags, and wrap_bio toggles them."""
 
-    def _sslobject(self, context):
-        # The context creates objects of its own SSLObject subclass; construct
-        # one without a live TLS state, since only the locking is under test.
-        return object.__new__(context._ctx.sslobject_class)
-
-    def test_wrap_bio_cannot_start_while_a_handshake_is_verifying(self, monkeypatch: pytest.MonkeyPatch):
-        truststore = pytest.importorskip("truststore")
+    def test_wrap_bio_cannot_finish_while_a_handshake_is_verifying(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "platform", "darwin")
         context = tls.client_ssl_context()
-        sslobject = self._sslobject(context)
-        verifying_class = type(sslobject).__mro__[1]  # truststore's per-context class
+        assert isinstance(context, ssl.SSLContext)
+        sslobject = context.wrap_bio(ssl.MemoryBIO(), ssl.MemoryBIO(), server_hostname="example.com")
         handshake_entered = threading.Event()
         release_handshake = threading.Event()
-        wrap_entered = threading.Event()
+        wrapped = threading.Event()
 
-        def blocking_handshake(self):
+        def blocking_handshake(_self):
             handshake_entered.set()
             assert release_handshake.wait(5), "test harness never released the handshake"
+            raise ssl.SSLWantReadError
 
-        monkeypatch.setattr(verifying_class, "do_handshake", blocking_handshake)
-        monkeypatch.setattr(truststore.SSLContext, "wrap_bio", lambda _self, *_a, **_k: wrap_entered.set())
+        def handshake():
+            with contextlib.suppress(ssl.SSLWantReadError):
+                sslobject.do_handshake()
 
-        handshake = threading.Thread(target=sslobject.do_handshake)
-        handshake.start()
+        def wrap():
+            context.wrap_bio(ssl.MemoryBIO(), ssl.MemoryBIO(), server_hostname="example.com")
+            wrapped.set()
+
+        monkeypatch.setattr(ssl.SSLObject, "do_handshake", blocking_handshake)
+        handshaker = threading.Thread(target=handshake)
+        handshaker.start()
         assert handshake_entered.wait(5)
-        wrapper = threading.Thread(target=context.wrap_bio, args=(ssl.MemoryBIO(), ssl.MemoryBIO()))
+        wrapper = threading.Thread(target=wrap)
         wrapper.start()
 
-        # Verification is running under the lock: no wrap_bio may toggle the flags now.
-        assert wrap_entered.wait(0.3) is False
+        assert wrapped.wait(0.3) is False
 
         release_handshake.set()
-        handshake.join(5)
+        handshaker.join(5)
         wrapper.join(5)
-        assert wrap_entered.is_set()
-        assert context._context_lock.locked() is False
+        assert wrapped.is_set()
 
-    def test_the_handshake_class_still_verifies_natively(self, monkeypatch: pytest.MonkeyPatch):
-        # Subclassing must keep truststore's own do_handshake (the verifier) in the chain.
-        pytest.importorskip("truststore")
+    def test_the_handshake_still_verifies_natively(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(sys, "platform", "darwin")
         context = tls.client_ssl_context()
+        assert isinstance(context, ssl.SSLContext)
 
-        mro = [cls.__name__ for cls in context._ctx.sslobject_class.__mro__]
-        assert mro[:3] == ["SerializedSSLObject", "TruststoreSSLObject", "SSLObject"]
+        sslobject = context.wrap_bio(ssl.MemoryBIO(), ssl.MemoryBIO(), server_hostname="example.com")
+
+        assert type(sslobject).do_handshake is not ssl.SSLObject.do_handshake
+
+
+class TestEnvironmentProxies:
+    """Our reading of the proxy variables matches httpx2's own."""
+
+    @pytest.mark.parametrize(
+        ("no_proxy", "patterns"),
+        [
+            ("example.com", ["all://*example.com"]),
+            (".example.com", ["all://*.example.com"]),
+            ("*.example.com", ["all://*.example.com"]),
+            ("localhost", ["all://localhost"]),
+            ("LOCALHOST", ["all://LOCALHOST"]),
+            ("127.0.0.1", ["all://127.0.0.1"]),
+            ("192.168.0.0/16", ["all://192.168.0.0/16"]),
+            ("::1", ["all://[::1]"]),
+            ("fe80::/10", ["all://[fe80::]/10"]),
+            ("fe80::1%eth0", ["all://[fe80::1%25eth0]"]),
+            ("[::1]:8080", ["all://[::1]:8080"]),
+            ("example.com:8443", ["all://*example.com:8443"]),
+            ("https://example.com", ["https://example.com"]),
+            (" a.test , ,b.test ", ["all://*a.test", "all://*b.test"]),
+            ("example.com/path", []),
+            ("*.example.com/path", []),
+            ("10.0.0.0/99", []),
+            ("fe80::1%eth0/64", []),
+            ("host:notaport", []),
+            ("[::1", []),
+        ],
+    )
+    def test_no_proxy_entries(self, monkeypatch: pytest.MonkeyPatch, no_proxy: str, patterns: list[str]):
+        settings = {"http": "proxy.test:3128", "https": "https://proxy.test", "no": no_proxy, "ftp": "ignored.test"}
+        monkeypatch.setattr(tls, "getproxies", lambda: settings)
+
+        proxies = tls._environment_proxies()
+
+        assert proxies == {
+            "http://": "http://proxy.test:3128",
+            "https://": "https://proxy.test",
+            **dict.fromkeys(patterns),
+        }
+        upstream = importlib.import_module("httpx2._utils")
+        if hasattr(upstream, "get_environment_proxies"):
+            monkeypatch.setattr(upstream, "getproxies", lambda: settings)
+            assert proxies == upstream.get_environment_proxies()
+
+    @pytest.mark.parametrize("no_proxy", ["*", "example.com, *"])
+    def test_a_star_disables_every_proxy(self, monkeypatch: pytest.MonkeyPatch, no_proxy: str):
+        monkeypatch.setattr(tls, "getproxies", lambda: {"all": "http://proxy.test", "no": no_proxy})
+
+        assert tls._environment_proxies() == {}
+
+
+def test_the_engine_imports_no_private_third_party_name():
+    """A private name can move in any release and would break every new install of a published version."""
+    private = []
+    for path in sorted(ENGINE_DIR.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module != "__future__":
+                names = [f"{node.module}.{alias.name}" for alias in node.names]
+            elif isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            else:
+                continue
+            private += [
+                f"{path.name}:{node.lineno} {name}"
+                for name in names
+                if not name.startswith("mcpscore.") and any(part.startswith("_") for part in name.split("."))
+            ]
+    assert private == []
 
 
 def _capture_client(monkeypatch: pytest.MonkeyPatch) -> dict:

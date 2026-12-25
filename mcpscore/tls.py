@@ -2,17 +2,11 @@
 
 httpx2 verifies against the operating system's trust store through
 ``truststore`` by default. truststore reconfigures its underlying OpenSSL
-context on *every* handshake and, as of 0.10.4, serializes that only on the
-synchronous ``wrap_socket`` path. Async clients take ``wrap_bio``, which is
-not serialized, and anyio runs ``wrap_bio`` on a worker thread for any
-context that is not a plain ``ssl.SSLContext``. The audit opens ~23 probe
-connections at once, so on Linux many threads reload the CA store into one
-OpenSSL context concurrently, and OpenSSL 3.0 corrupts its heap: ``double
-free or corruption (fasttop)``, exit 134/139 mid-audit, seen in CI on
-2026-09-05 and 2026-09-06 and reproduced with a 48-connection stress loop.
-Upstream: sethmlarson/truststore#209 (the missing lock on ``wrap_bio``).
+context on every handshake, and the audit opens many probe connections at
+once, each wrapped on a worker thread by anyio. Unserialized, that corrupts
+OpenSSL's heap on Linux and can skip certificate checks on macOS and Windows.
 
-The fix keeps the trust behavior and removes the race:
+This module keeps the trust behavior and removes the race:
 
 - Linux: truststore's backend is OpenSSL's own verification against the
   default paths (plus a few known bundle locations), so a stdlib context
@@ -26,11 +20,10 @@ The fix keeps the trust behavior and removes the race:
   backend, with no truststore, anyio, or working ``ssl``; httpx2's default
   ``verify=True`` is returned untouched.
 - macOS and Windows: truststore verifies through the native APIs, which a
-  stdlib context cannot do, so it stays, with ``wrap_bio`` serialized the
-  way upstream serializes ``wrap_socket``. The same lock covers
-  ``set_alpn_protocols``, the one other mutation the HTTP stack makes per
-  connection, and the handshake itself, whose native verification reads
-  the very flags ``wrap_bio`` toggles (see ``_serialized_truststore_context``).
+  stdlib context cannot do, so it stays. truststore 0.10.5, the lowest
+  version allowed, serializes ``wrap_bio`` and the handshake itself;
+  ``set_alpn_protocols``, which the HTTP stack calls per connection, is
+  serialized here (see ``_serialized_truststore_context``).
 - ``SSL_CERT_FILE`` / ``SSL_CERT_DIR`` keep the precedence httpx2 gives them,
   and like httpx2 they are consulted only when ``trust_env`` is on.
 
@@ -44,6 +37,7 @@ nothing constructs ``httpx2.AsyncClient`` directly.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -52,9 +46,9 @@ import ssl
 import sys
 import threading
 from typing import TYPE_CHECKING, Any
+from urllib.request import getproxies
 
 import httpx2
-from httpx2._utils import get_environment_proxies  # the helper httpx2 itself maps env proxies with
 
 from .pacing import mark_retry, paced_send
 from .throttling import THROTTLED_STATUSES
@@ -124,41 +118,18 @@ def _openssl_default_context(trust_env: bool) -> ssl.SSLContext:
 
 
 def _serialized_truststore_context() -> ssl.SSLContext:
-    """Build truststore's native-API context with everything that touches it serialized.
+    """Build truststore's native-API context with ``set_alpn_protocols`` serialized too.
 
-    Upstream serializes only ``wrap_socket``. Three things touch the one
-    underlying OpenSSL context and share a lock here:
-
-    - ``wrap_bio``, which anyio runs on worker threads, and which on these
-      platforms temporarily sets ``check_hostname=False`` and
-      ``verify_mode=CERT_NONE`` while wrapping;
-    - ``set_alpn_protocols``, which httpcore2 calls before every TLS start;
-    - ``do_handshake`` on the objects the context creates: truststore runs
-      its native certificate verification inside it and reads
-      ``check_hostname`` and ``verify_mode`` from the client's one context to
-      decide what to check, so a ``wrap_bio`` in flight on another thread
-      would let an invalid certificate through (sethmlarson/truststore#209).
-
-    Each ``do_handshake`` call is non-blocking and returns or raises
-    ``SSLWantReadError`` at once, so the lock is never held across I/O.
+    httpcore2 calls it before every TLS start, on the one context whose
+    ``wrap_bio`` anyio runs on worker threads. truststore locks ``wrap_bio``
+    and ``do_handshake`` against each other but not this call.
     """
     import truststore
 
     class SerializedTruststoreContext(truststore.SSLContext):
         def __init__(self, protocol: int) -> None:
             super().__init__(protocol)
-            lock = threading.Lock()
-            self._context_lock = lock
-            # truststore installs a per-context SSLObject class whose
-            # do_handshake verifies natively; keep it, serialize it.
-            verifying_sslobject = self._ctx.sslobject_class
-
-            class SerializedSSLObject(verifying_sslobject):
-                def do_handshake(self) -> None:
-                    with lock:
-                        super().do_handshake()
-
-            self._ctx.sslobject_class = SerializedSSLObject
+            self._context_lock = threading.Lock()
 
         def wrap_bio(self, *args: Any, **kwargs: Any) -> ssl.SSLObject:
             with self._context_lock:
@@ -203,6 +174,57 @@ _TRANSPORT_OPTIONS = ("limits", "http1", "http2")
 """Client options httpx2 forwards to the transports it builds for environment proxies."""
 
 
+def _environment_proxies() -> dict[str, str | None]:
+    """Map httpx2 mount patterns to the environment's proxy URLs, or to None where ``NO_PROXY`` excludes a host.
+
+    Follows httpx2's own reading of the variables, which it does not export.
+    """
+    settings = getproxies()
+    excluded = [entry for part in settings.get("no", "").split(",") if (entry := part.strip())]
+    if "*" in excluded:
+        return {}
+    proxies: dict[str, str | None] = {}
+    for scheme in ("http", "https", "all"):
+        if url := settings.get(scheme):
+            proxies[f"{scheme}://"] = url if "://" in url else f"http://{url}"
+    for entry in excluded:
+        if (pattern := _no_proxy_pattern(entry)) is not None:
+            proxies[pattern] = None
+    return {pattern: url for pattern, url in proxies.items() if _is_mount_pattern(pattern)}
+
+
+def _no_proxy_pattern(entry: str) -> str | None:
+    """Turn one ``NO_PROXY`` entry into a mount pattern; None when it names no host.
+
+    A bare domain also covers its subdomains; a leading ``.`` or ``*.`` covers only them.
+    """
+    if "://" in entry:
+        return entry
+    address, slash, prefix = entry.partition("/")
+    try:
+        version = ipaddress.ip_address(address).version
+    except ValueError:
+        version = None
+    if version == 6:
+        # A zone identifier's "%" is written "%25" inside a URL.
+        return f"all://[{address.replace('%', '%25')}]{slash}{prefix}"
+    if version == 4 or entry.lower() == "localhost" or entry.startswith("["):
+        return f"all://{entry}"
+    if slash:
+        return None
+    return f"all://{entry}" if entry.startswith("*.") else f"all://*{entry}"
+
+
+def _is_mount_pattern(pattern: str) -> bool:
+    """Ask httpx2 whether it accepts *pattern*, since one it rejects would fail the whole client."""
+    unused = httpx2.MockTransport(lambda _request: httpx2.Response(200))
+    try:
+        httpx2.AsyncClient(transport=unused, mounts={pattern: None}, trust_env=False)
+    except (httpx2.InvalidURL, ValueError):
+        return False
+    return True
+
+
 def _environment_proxy_mounts(
     context: ssl.SSLContext, make_proxy_context: Callable[[], ssl.SSLContext], client_kwargs: dict[str, Any]
 ) -> dict[str, Any]:
@@ -220,7 +242,7 @@ def _environment_proxy_mounts(
     transport_options = {name: client_kwargs[name] for name in _TRANSPORT_OPTIONS if name in client_kwargs}
     proxy_context: ssl.SSLContext | None = None
     mounts: dict[str, Any] = {}
-    for pattern, url in get_environment_proxies().items():
+    for pattern, url in _environment_proxies().items():
         if url is None:
             mounts[pattern] = None
             continue
