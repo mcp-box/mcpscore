@@ -105,11 +105,11 @@ change bumps `schema_version`.
 | `transport` | string or null | `stdio`, `streamable-http`, or `sse`. `null` for a package audit |
 | `score`, `max_score` | int | Points earned and available on the main axis |
 | `authenticated` | bool | An `Authorization` credential was sent. Never the credential itself |
-| `partial` | bool | Only the observable surface of an auth-gated server was scored |
+| `partial` | bool | Only the observable surface of an auth-gated server was scored: no session was opened, or the session refused `tools/list` for a credential |
 | `partial_reason` | string or null | Why the audit was partial |
 | `throttled` | object or null | What the server's rate limiting left unobserved: `probes` (count), `listings` (catalog names), `calls` (count of skills and MCP Apps calls after the listings), `interrupted` (count of requests a deadline cut off while they waited to retry, or retried, a throttled answer) and `statuses` (HTTP statuses). `null` when nothing was. The score covers only what was observed |
 | `incomplete_listings` | array | Catalogs whose paginated listing could not be fully collected |
-| `listing_errors` | object | Sanitized errors keyed by catalog name. Values carry `outcome`, `page_index`, optional `error_code`, and optional bounded `issues`, `issues_total`, `issues_omitted` |
+| `listing_errors` | object | Sanitized errors keyed by catalog name. Values carry `outcome`, `page_index`, optional `error_code` and `http_status`, `credential_refusal: true` when the listing was refused for a credential, and optional bounded `issues`, `issues_total`, `issues_omitted` |
 | `server_info` | object or null | `name` and `version` the server reported. `null` when identity was never observed |
 | `package` | object or null | Always present. `null` for a server audit, an object for a [package audit](#package-audits) |
 | `summary` | object | `total`, `passed`, `failed`, `skipped`, and `by_severity` counts |

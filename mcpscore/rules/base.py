@@ -170,8 +170,8 @@ class AuditData:
     """MCP Apps UI resource reads; None unless a tool points at a ``ui://`` resource and a session ran."""
 
     # Partial audit: no server session was available (e.g. an auth-gated
-    # server), so only probe-derived rules were scored and session-dependent
-    # rules skipped as insufficient-data. False for a normal full audit.
+    # server), or the session refused tools/list for a credential. Rules that
+    # need what was hidden skip as insufficient-data. False for a full audit.
     partial: bool = False
     partial_reason: str | None = None
 

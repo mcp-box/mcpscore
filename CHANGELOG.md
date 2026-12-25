@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A listing refused for a credential is skipped, not failed.** Some servers
+  open the session to anyone but answer `tools/list`, `resources/list` or
+  `prompts/list` with a 401, a 403 or a JSON-RPC error asking for a
+  credential. `capability_tools_present`, `capability_resources_present`,
+  `capability_prompts_present` and the `pagination_*_invalid_cursor` rules
+  failed them for it. Scores can move: a skipped rule leaves both the score
+  and the maximum. The CLI names the refused listings, and `listing_errors`
+  marks them with `credential_refusal`.
+- **When the refused listing is `tools/list`, the audit is partial.** No tool
+  was judged, so the score is not comparable to a full audit's, readiness is
+  not counted in it, and `--fail-under` fails until you pass a credential
+  that can list the tools.
+
 ## [1.38.0] - 2026-12-24
 
 mcpscore now checks a server against limits that Claude and ChatGPT document,

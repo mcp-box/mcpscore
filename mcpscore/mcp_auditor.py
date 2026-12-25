@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from .apps import collect_apps, pointer_targets
 from .config import SKIP_REASON_DISABLED_BY_CONFIG, RuleConfig
-from .credential_challenge import challenge_summary, redact_tree
+from .credential_challenge import challenge_summary, has_credential, redact_tree
 from .diagnostics import entity_label, nesting_exceeds, validation_diagnostics
 from .enums import MCPTransportType
 from .mcp_client import MCPClient
@@ -217,9 +217,30 @@ class MCPAuditor:
         self.era = detect_era(self.audit_data.protocol_version, self.audit_data.probes)
         await self._collect_discover_declared_skills()
         await self._collect_stateless_skills_listing()
+        self._mark_partial_when_tools_gated()
         self._run_all_rules()
 
         return self.score, self.max_score
+
+    def _mark_partial_when_tools_gated(self) -> None:
+        """Mark the audit partial when the server refused the whole tools listing for a credential.
+
+        The session is open, so its other rules still run, but a score without a single tool judged is not
+        comparable to a full audit's. A catalog recovered from the stateless lifecycle keeps the audit full.
+        """
+        error = self.audit_data.listing_errors.get("tools", {})
+        if self.audit_data.tools is not None or error.get("credential_refusal") is not True:
+            return
+        status = error.get("http_status")
+        gate = f"HTTP {status}" if status is not None else f"JSON-RPC error {error.get('error_code')}"
+        self.audit_data.partial = True
+        self.audit_data.partial_reason = (
+            f"Server refused tools/list with the provided credentials ({gate}); scored only what it showed without "
+            "its tools — check that the credentials are valid and may list tools."
+            if has_credential(self.headers)
+            else f"Server requires a credential for tools/list ({gate}); scored only what it showed without its "
+            "tools — pass a credential to audit them."
+        )
 
     def _reset_run_state(self, throttle_start: ThrottleMark | None = None) -> None:
         """Reset all per-run state so a reused auditor never leaks a prior run.
@@ -1212,9 +1233,9 @@ class MCPAuditor:
             # tracing) do not mark the audit authenticated. Only the flag is
             # reported — header values are never included.
             "authenticated": has_authorization_credential(self.headers),
-            # A partial audit ran without a server session (e.g. an auth-gated
-            # server): only probe-derived rules scored; session-dependent rules
-            # were skipped as insufficient-data. The score is NOT comparable to
+            # A partial audit ran without a server session, or with a session whose
+            # tools/list was refused for a credential: rules that need what the
+            # gate hides were skipped as insufficient-data. The score is NOT comparable to
             # a full audit's — partial_reason says why.
             "partial": self.audit_data.partial,
             "partial_reason": self.audit_data.partial_reason,

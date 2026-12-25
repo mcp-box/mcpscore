@@ -21,6 +21,7 @@ from mcpscore.config import ConfigError, RuleConfig
 from mcpscore.credential_challenge import challenge_summary, has_credential, redact_tree
 from mcpscore.enums import ConnectionErrorReason
 from mcpscore.junit import build_junit, junit_text
+from mcpscore.mcp_client import LISTING_METHODS
 from mcpscore.pacing import DEFAULT_MAX_WAIT_S, start_throttle_pacing
 from mcpscore.packages import InvalidCoordinateError, PackageCoordinate
 from mcpscore.probes import PROBE_UNAUTHENTICATED, credential_refused, failure_cause, observed_auth_status
@@ -984,7 +985,12 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
         considered = scored + report["summary"]["skipped"]
         log_blocking_failures(auditor.blocking_failures())
         logger.info("⚠️  Partial audit (%s).", report["partial_reason"])
-        logger.info("Only the auth, TLS, and transport surface was scored — not comparable to a full audit.")
+        logger.info(
+            "%s — not comparable to a full audit.",
+            "No tool was scored"
+            if spec.get("session_protocol_version") is not None
+            else "Only the auth, TLS, and transport surface was scored",
+        )
         # The qualifier goes on the SAME line as the number. A partial audit of
         # a well-configured auth-gated server scores 25/25, and the caveat above
         # does not survive the screenshot — the number is what gets pasted into
@@ -1041,6 +1047,13 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
         logger.info(
             "Readiness for MCP %s: not assessed (no usable probe observations)",
             spec["readiness_target"],
+        )
+    gated = [name for name, error in report.get("listing_errors", {}).items() if error.get("credential_refusal")]
+    if gated:
+        logger.info(
+            "Gated listings (not scored): the server refused %s for a credential, so checks that need them were "
+            "skipped.",
+            ", ".join(LISTING_METHODS[name] for name in gated),
         )
     skills = report.get("skills")
     if skills:

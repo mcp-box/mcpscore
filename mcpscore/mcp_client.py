@@ -52,6 +52,7 @@ from .diagnostics import validation_diagnostics
 from .enums import ConnectionErrorReason, MCPTransportType
 from .pacing import PacedDeadline, is_retry, paced_deadline, paced_timeout, paced_wait_budget, paced_wait_for
 from .probes import (
+    AUTH_GATED_STATUSES,
     CLIENT_NAME,
     ERROR_INVALID_PARAMS,
     ERROR_METHOD_NOT_FOUND,
@@ -500,7 +501,7 @@ class ConnectionFailure:
         return base
 
 
-_LISTING_METHODS = {
+LISTING_METHODS = {
     "tools": "tools/list",
     "resources": "resources/list",
     "resource_templates": "resources/templates/list",
@@ -563,6 +564,16 @@ def find_credential_challenge(exc: BaseException) -> MCPError | None:
         stack.append(current.__cause__)
         stack.append(current.__context__)
     return None
+
+
+def _refused_for_credential(exc: MCPError, status: int | None) -> bool:
+    """Whether a failed call was stopped by a gate: HTTP 401/403, or a JSON-RPC error refusing a credential.
+
+    A throttled answer is never a gate, whatever its body says.
+    """
+    if status in THROTTLED_STATUSES:
+        return False
+    return status in AUTH_GATED_STATUSES or is_credential_challenge(exc.error.model_dump())
 
 
 def extract_http_status(exc: BaseException) -> int | None:
@@ -1531,7 +1542,7 @@ class MCPClient:
                 async with paced_timeout(INVALID_CURSOR_PROBE_TIMEOUT_S):
                     await fetch_pages[listing_name](params=PaginatedRequestParams(cursor=cursor))
             except MCPError as raised:
-                exc = self._with_http_status(raised, _LISTING_METHODS[listing_name], None)
+                exc = self._with_http_status(raised, LISTING_METHODS[listing_name], None)
                 if isinstance(exc, UnreadAnswerError):
                     return ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": "UnreadAnswer"})
                 status = getattr(exc, "http_status", None)
@@ -1546,12 +1557,13 @@ class MCPClient:
                             "reason": "optional resource-template listing is not implemented",
                         },
                     )
-                if is_credential_challenge(exc.error.model_dump()):
+                if _refused_for_credential(exc, status):
                     return ProbeResult(
                         probe_id,
                         ProbeOutcome.NOT_APPLICABLE,
                         {
                             "error_code": exc.code,
+                            **({"http_status": status} if isinstance(status, int) else {}),
                             "credential_refusal": True,
                             "reason": "listing was refused for a credential; cursor validation not observable",
                         },
@@ -1559,7 +1571,7 @@ class MCPClient:
                 outcome = ProbeOutcome.SUPPORTED if exc.code == ERROR_INVALID_PARAMS else ProbeOutcome.UNSUPPORTED
                 return ProbeResult(probe_id, outcome, {"error_code": exc.code})
             except TimeoutError:
-                if (status := self._throttled_before_timeout(_LISTING_METHODS[listing_name])) is not None:
+                if (status := self._throttled_before_timeout(LISTING_METHODS[listing_name])) is not None:
                     return throttled_result(probe_id, status)
                 return ProbeResult(probe_id, ProbeOutcome.ERROR, {"exception": "TimeoutError"})
             except Exception as exc:  # noqa: BLE001 — probes never abort an audit
@@ -1726,7 +1738,7 @@ class MCPClient:
                 self.incomplete_listings.add(listing_name)
                 error: dict[str, Any] = {"outcome": "collection_error", "page_index": page_number}
                 self.listing_errors[listing_name] = error
-                unread_key = (_LISTING_METHODS[listing_name], None)
+                unread_key = (LISTING_METHODS[listing_name], None)
                 if unread_key in self._unread_calls:
                     self._unread_calls.discard(unread_key)
                     error["outcome"] = "unread"
@@ -1739,9 +1751,9 @@ class MCPClient:
                     return None if page_number == 0 else items
                 if isinstance(exc, MCPError):
                     # Before the timeout check: an answer that came with an HTTP status was never a timeout.
-                    exc = self._with_http_status(exc, _LISTING_METHODS[listing_name], None)
+                    exc = self._with_http_status(exc, LISTING_METHODS[listing_name], None)
                 throttled_status = (
-                    self._throttled_before_timeout(_LISTING_METHODS[listing_name])
+                    self._throttled_before_timeout(LISTING_METHODS[listing_name])
                     if isinstance(exc, TimeoutError)
                     else None
                 )
@@ -1782,6 +1794,8 @@ class MCPClient:
                         status = getattr(exc, "http_status", None)
                         if isinstance(status, int):
                             error["http_status"] = status
+                        if _refused_for_credential(exc, status):
+                            error["credential_refusal"] = True
                     logger.warning("Could not collect %s catalog; see collection diagnostics", listing_name)
                 # None means the listing yielded nothing at all; once any page
                 # succeeded the collected items — even zero of them — are

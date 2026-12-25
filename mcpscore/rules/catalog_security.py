@@ -183,7 +183,7 @@ class CatalogSecurityRule(BaseRule):
     fix: ClassVar[str]
 
     def skip_reason(self, audit_data: AuditData) -> str | None:
-        """Skip when no session data was collected, as in a partial audit.
+        """Skip when no session data was collected, as in a partial audit without a session.
 
         A listing that came back empty without finishing is no evidence of a
         clean catalog, so it does not count as collected.
@@ -194,7 +194,7 @@ class CatalogSecurityRule(BaseRule):
             for listing in _LISTINGS
         )
         has_server_text = audit_data.server_info is not None or audit_data.instructions is not None
-        if audit_data.partial or not (collected or has_server_text):
+        if not (collected or has_server_text):
             return SKIP_REASON_INSUFFICIENT_DATA
         return None
 
