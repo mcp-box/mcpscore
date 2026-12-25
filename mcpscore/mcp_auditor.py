@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from .apps import collect_apps, pointer_targets
 from .config import SKIP_REASON_DISABLED_BY_CONFIG, RuleConfig
-from .credential_challenge import challenge_summary, redact_tree
+from .credential_challenge import challenge_summary, has_credential, redact_tree
 from .diagnostics import entity_label, nesting_exceeds, validation_diagnostics
 from .enums import MCPTransportType
 from .mcp_client import MCPClient
@@ -217,9 +217,30 @@ class MCPAuditor:
         self.era = detect_era(self.audit_data.protocol_version, self.audit_data.probes)
         await self._collect_discover_declared_skills()
         await self._collect_stateless_skills_listing()
+        self._mark_partial_when_tools_gated()
         self._run_all_rules()
 
         return self.score, self.max_score
+
+    def _mark_partial_when_tools_gated(self) -> None:
+        """Mark the audit partial when the server refused the whole tools listing for a credential.
+
+        The session is open, so its other rules still run, but a score without a single tool judged is not
+        comparable to a full audit's. A catalog recovered from the stateless lifecycle keeps the audit full.
+        """
+        error = self.audit_data.listing_errors.get("tools", {})
+        if self.audit_data.tools is not None or error.get("credential_refusal") is not True:
+            return
+        status = error.get("http_status")
+        gate = f"HTTP {status}" if status is not None else f"JSON-RPC error {error.get('error_code')}"
+        self.audit_data.partial = True
+        self.audit_data.partial_reason = (
+            f"Server refused tools/list with the provided credentials ({gate}); scored only what it showed without "
+            "its tools — check that the credentials are valid and may list tools."
+            if has_credential(self.headers)
+            else f"Server requires a credential for tools/list ({gate}); scored only what it showed without its "
+            "tools — pass a credential to audit them."
+        )
 
     def _reset_run_state(self, throttle_start: ThrottleMark | None = None) -> None:
         """Reset all per-run state so a reused auditor never leaks a prior run.
@@ -461,19 +482,27 @@ class MCPAuditor:
             if stateless.payload is not None:
                 self.audit_data.tools = self._tools_from_stateless_payload(stateless.payload)
 
+    def _record_stateless_tools_error(self, error: dict[str, Any]) -> None:
+        """Record why the stateless tools catalog could not be read.
+
+        The session listing's own failure stays the primary diagnostic, except a credential refusal: that says
+        nothing about the catalog, and this answer does.
+        """
+        if self.audit_data.listing_errors.get("tools", {}).get("credential_refusal") is True:
+            del self.audit_data.listing_errors["tools"]
+        self.audit_data.listing_errors.setdefault("tools", error)
+
     def _tools_from_stateless_payload(self, payload: dict) -> "list[Tool] | None":
         """Parse the stateless ``tools/list`` payload into a catalog, or None.
 
-        A malformed payload records a sanitized listing error unless one is
-        already recorded: the legacy listing's failure stays the primary
-        diagnostic when this payload is the fallback for it.
+        A malformed payload records a sanitized listing error (see
+        ``_record_stateless_tools_error``).
         """
         from mcp_types import Tool
 
         # Containers below the payload root, inside the message's own two levels.
         if nesting_exceeds(payload, MAX_JSON_NESTING - 2):
-            self.audit_data.listing_errors.setdefault(
-                "tools",
+            self._record_stateless_tools_error(
                 {
                     "outcome": "invalid_response",
                     "page_index": 0,
@@ -499,8 +528,7 @@ class MCPAuditor:
                 try:
                     parsed_tools.append(Tool.model_validate(raw_tool))
                 except ValidationError as error:
-                    self.audit_data.listing_errors.setdefault(
-                        "tools",
+                    self._record_stateless_tools_error(
                         {"page_index": 0, **validation_diagnostics(error, prefix=("tools", index))},
                     )
                     logger.info("Invalid tools catalog response from the stateless probe")
@@ -509,8 +537,7 @@ class MCPAuditor:
         # The probe outcome remains unsupported. Retain only the
         # field's shape, never the malformed catalog's raw value.
         missing = "tools" not in payload
-        self.audit_data.listing_errors.setdefault(
-            "tools",
+        self._record_stateless_tools_error(
             {
                 "outcome": "invalid_response",
                 "page_index": 0,
@@ -543,8 +570,13 @@ class MCPAuditor:
         legacy_partial = self.audit_data.tools is not None
         if legacy_partial and "tools" not in self.audit_data.incomplete_listings:
             return
-        stateless = (self.audit_data.probes or {}).get(PROBE_STATELESS_LIST)
-        if stateless is None or stateless.outcome is not ProbeOutcome.SUPPORTED or stateless.payload is None:
+        probes = self.audit_data.probes or {}
+        stateless = probes.get(PROBE_STATELESS_LIST)
+        # A result without a tools array is still read when the server speaks the modern lifecycle, so that it is
+        # reported as an invalid catalog. From a legacy-only server it says nothing about the catalog.
+        if stateless is None or stateless.payload is None or probe_gated(stateless):
+            return
+        if stateless.outcome is not ProbeOutcome.SUPPORTED and not has_modern_support(probes):
             return
         # Without the mandatory resultType completeness stays unproven (the
         # readiness_2026_result_type rule reports the omission itself); an
@@ -581,9 +613,9 @@ class MCPAuditor:
             return None
 
     def _skipped_for_partial(self, rule: BaseRule) -> bool:
-        """Whether a rule must be skipped in a partial audit (no server session).
+        """Whether a rule must be skipped in a partial audit that opened no server session.
 
-        A partial audit never established a session, so any rule whose every
+        Such an audit never collected session data, so any rule whose every
         ``@requires_*`` field went uncollected (all ``None``) cannot judge and
         must be skipped as insufficient-data — otherwise it would pass or fail
         the server on absent data (e.g. the error-response rules auto-pass on a
@@ -591,7 +623,7 @@ class MCPAuditor:
         have data to work with (e.g. TLS, which has the url) run normally, and
         full-data rules (auth-posture) gate themselves via skip_reason.
         """
-        if not self.audit_data.partial:
+        if not self.audit_data.partial or self.audit_data.session_protocol_version is not None:
             return False
         names = self._required_fields(rule)
         if not names or "full_data" in names:
@@ -1212,9 +1244,9 @@ class MCPAuditor:
             # tracing) do not mark the audit authenticated. Only the flag is
             # reported — header values are never included.
             "authenticated": has_authorization_credential(self.headers),
-            # A partial audit ran without a server session (e.g. an auth-gated
-            # server): only probe-derived rules scored; session-dependent rules
-            # were skipped as insufficient-data. The score is NOT comparable to
+            # A partial audit ran without a server session, or with a session whose
+            # tools/list was refused for a credential: rules that need what the
+            # gate hides were skipped as insufficient-data. The score is NOT comparable to
             # a full audit's — partial_reason says why.
             "partial": self.audit_data.partial,
             "partial_reason": self.audit_data.partial_reason,

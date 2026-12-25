@@ -21,6 +21,7 @@ from mcpscore.config import ConfigError, RuleConfig
 from mcpscore.credential_challenge import challenge_summary, has_credential, redact_tree
 from mcpscore.enums import ConnectionErrorReason
 from mcpscore.junit import build_junit, junit_text
+from mcpscore.mcp_client import LISTING_METHODS
 from mcpscore.pacing import DEFAULT_MAX_WAIT_S, start_throttle_pacing
 from mcpscore.packages import InvalidCoordinateError, PackageCoordinate
 from mcpscore.probes import PROBE_UNAUTHENTICATED, credential_refused, failure_cause, observed_auth_status
@@ -984,7 +985,12 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
         considered = scored + report["summary"]["skipped"]
         log_blocking_failures(auditor.blocking_failures())
         logger.info("⚠️  Partial audit (%s).", report["partial_reason"])
-        logger.info("Only the auth, TLS, and transport surface was scored — not comparable to a full audit.")
+        logger.info(
+            "%s — not comparable to a full audit.",
+            "No tool was scored"
+            if spec.get("session_protocol_version") is not None
+            else "Only the auth, TLS, and transport surface was scored",
+        )
         # The qualifier goes on the SAME line as the number. A partial audit of
         # a well-configured auth-gated server scores 25/25, and the caveat above
         # does not survive the screenshot — the number is what gets pasted into
@@ -1042,6 +1048,7 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             "Readiness for MCP %s: not assessed (no usable probe observations)",
             spec["readiness_target"],
         )
+    log_gated_listings(report.get("listing_errors", {}), spec.get("catalog_versions", {}))
     skills = report.get("skills")
     if skills:
         openai = skills["openai_import"]
@@ -1082,6 +1089,40 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             "spec-following clients cannot prompt for the credential; users %s.",
             describe_gate(challenge["http_status"], challenge, " with "),
             configure.replace("configure", "must configure", 1),
+        )
+
+
+def log_gated_listings(listing_errors: dict[str, dict[str, Any]], catalog_versions: dict[str, str]) -> None:
+    """Name the listings the session refused for a credential, and say what was judged instead, if anything.
+
+    A listing is refused whole, or from a later page on, or the stateless lifecycle served its catalog.
+    """
+    whole: list[str] = []
+    later: list[str] = []
+    for name, error in listing_errors.items():
+        if error.get("credential_refusal"):
+            # A name can come back redacted, when it contains a credential the caller sent.
+            method = LISTING_METHODS.get(name, name)
+            if name in catalog_versions:
+                logger.info(
+                    "Gated session listing: the server refused %s for a credential; the items judged come from the "
+                    "%s stateless listing.",
+                    method,
+                    catalog_versions[name],
+                )
+            else:
+                (later if error.get("page_index") else whole).append(method)
+    if whole:
+        logger.info(
+            "Gated listings (not scored): the server refused %s for a credential, so checks that need them were "
+            "skipped.",
+            ", ".join(whole),
+        )
+    if later:
+        logger.info(
+            "Incomplete listings: the server refused a later page of %s for a credential; only the items listed "
+            "before it were judged.",
+            ", ".join(later),
         )
 
 

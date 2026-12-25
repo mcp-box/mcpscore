@@ -388,7 +388,7 @@ class ServerInstructionsToolReferencesRule(BaseRule):
     def skip_reason(self, audit_data: AuditData) -> str | None:
         """Skip without tool references in the instructions, or without a complete tool list."""
         instructions = audit_data.instructions
-        if instructions is None and audit_data.partial:
+        if instructions is None and audit_data.partial and audit_data.session_protocol_version is None:
             return SKIP_REASON_INSUFFICIENT_DATA
         if not instructions or not instructions.strip():
             return SKIP_REASON_NOT_APPLICABLE
@@ -785,9 +785,10 @@ class ServerExposesPrimitiveRule(BaseRule):
     def skip_reason(self, audit_data: AuditData) -> str | None:
         """Skip unless some source observed a primitive, or every declared catalog was listed whole and empty.
 
-        A failed or incomplete listing is never read as empty, and a partial audit has no session to list with.
+        A failed or incomplete listing is never read as empty. Without capabilities, as in a partial audit that
+        opened no session, nothing says which catalogs to expect.
         """
-        if audit_data.partial or audit_data.capabilities is None:
+        if audit_data.capabilities is None:
             return SKIP_REASON_INSUFFICIENT_DATA
         catalogs = _catalogs(audit_data).values()
         if any(catalog.items for catalog in catalogs):

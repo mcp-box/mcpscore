@@ -1309,7 +1309,8 @@ def test_incomplete_listings_are_named_in_details() -> None:
     ("data", "reason"),
     [
         (AuditData(), SKIP_REASON_INSUFFICIENT_DATA),
-        (AuditData(tools=[tool()], partial=True), SKIP_REASON_INSUFFICIENT_DATA),
+        (AuditData(partial=True), SKIP_REASON_INSUFFICIENT_DATA),
+        (AuditData(resources=[], partial=True), None),
         (AuditData(tools=[]), None),
         (AuditData(tools=[], incomplete_listings=frozenset({"tools"})), SKIP_REASON_INSUFFICIENT_DATA),
         (AuditData(tools=[tool()], incomplete_listings=frozenset({"tools"})), None),

@@ -184,6 +184,36 @@ async def test_a_throttled_answer_whose_body_stalls_still_reports_its_status() -
         await client.cleanup()
 
 
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("body", [_endless, _stalled], ids=["oversized", "stalled"])
+async def test_a_gated_answer_keeps_its_status_whatever_its_body(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: Callable[[], AsyncIterator[bytes]]
+) -> None:
+    def answer(request: dict[str, Any]) -> httpx2.Response | None:
+        if request.get("method") not in ("tools/list", "resources/read"):
+            return None
+        return httpx2.Response(status, headers={"content-type": "application/json"}, stream=_Body(body))
+
+    if body is _stalled:
+        monkeypatch.setattr(mcp_client, "REQUEST_TIMEOUT_S", 0.2)
+        monkeypatch.setattr(mcp_client, "INVALID_CURSOR_PROBE_TIMEOUT_S", 0.2)
+    client, connected = await _connect(_server(answer))
+    try:
+        assert connected
+        async with asyncio.timeout(DEADLINE_S):
+            assert await client.list_tools() is None
+            cursor = (await client.probe_invalid_cursors({"tools": "cursor"}))["cursor"]
+            with pytest.raises(HTTPRefusedCallError) as caught:
+                await client.read_resource_contents(URI)
+        assert client.listing_errors["tools"]["http_status"] == status
+        assert client.listing_errors["tools"]["credential_refusal"] is True
+        assert cursor.outcome is ProbeOutcome.NOT_APPLICABLE
+        assert cursor.details["http_status"] == status
+        assert rpc_error(caught.value) == {"outcome": "gated", "http_status": status}
+    finally:
+        await client.cleanup()
+
+
 def _throttled_then_silent(method: str) -> httpx2.MockTransport:
     """Answer *method* with a 429 naming no wait, then never answer its retry; serve the handshake otherwise."""
     attempts: list[int] = []

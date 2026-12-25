@@ -7,6 +7,8 @@ import re
 from mcp.shared.exceptions import ConnectionClosedError, MCPError, RequestTimeoutError, SessionNotFoundError
 from mcp_types import CONNECTION_CLOSED, INVALID_REQUEST, PARSE_ERROR
 
+from mcpscore.credential_challenge import is_credential_challenge
+
 CONNECTION_CLOSED_REASON = "connection closed"
 SESSION_LOST_REASON = "session lost"
 NO_ANSWER_REASON = "no JSON-RPC answer"
@@ -62,6 +64,14 @@ def unanswered_reason(exc: BaseException) -> str | None:
     if entry is None or entry[0].fullmatch(exc.message) is None:
         return None
     return entry[1]
+
+
+def refuses_credential(exc: MCPError) -> bool:
+    """Whether the server's own JSON-RPC error refuses the call for a missing or invalid credential.
+
+    An error the SDK wrote can quote the body it could not parse, so its text is never read as the server's refusal.
+    """
+    return unanswered_reason(exc) is None and is_credential_challenge(exc.error.model_dump())
 
 
 def is_unanswered(exc: BaseException) -> bool:
