@@ -482,19 +482,27 @@ class MCPAuditor:
             if stateless.payload is not None:
                 self.audit_data.tools = self._tools_from_stateless_payload(stateless.payload)
 
+    def _record_stateless_tools_error(self, error: dict[str, Any]) -> None:
+        """Record why the stateless tools catalog could not be read.
+
+        The session listing's own failure stays the primary diagnostic, except a credential refusal: that says
+        nothing about the catalog, and this answer does.
+        """
+        if self.audit_data.listing_errors.get("tools", {}).get("credential_refusal") is True:
+            del self.audit_data.listing_errors["tools"]
+        self.audit_data.listing_errors.setdefault("tools", error)
+
     def _tools_from_stateless_payload(self, payload: dict) -> "list[Tool] | None":
         """Parse the stateless ``tools/list`` payload into a catalog, or None.
 
-        A malformed payload records a sanitized listing error unless one is
-        already recorded: the legacy listing's failure stays the primary
-        diagnostic when this payload is the fallback for it.
+        A malformed payload records a sanitized listing error (see
+        ``_record_stateless_tools_error``).
         """
         from mcp_types import Tool
 
         # Containers below the payload root, inside the message's own two levels.
         if nesting_exceeds(payload, MAX_JSON_NESTING - 2):
-            self.audit_data.listing_errors.setdefault(
-                "tools",
+            self._record_stateless_tools_error(
                 {
                     "outcome": "invalid_response",
                     "page_index": 0,
@@ -520,8 +528,7 @@ class MCPAuditor:
                 try:
                     parsed_tools.append(Tool.model_validate(raw_tool))
                 except ValidationError as error:
-                    self.audit_data.listing_errors.setdefault(
-                        "tools",
+                    self._record_stateless_tools_error(
                         {"page_index": 0, **validation_diagnostics(error, prefix=("tools", index))},
                     )
                     logger.info("Invalid tools catalog response from the stateless probe")
@@ -530,8 +537,7 @@ class MCPAuditor:
         # The probe outcome remains unsupported. Retain only the
         # field's shape, never the malformed catalog's raw value.
         missing = "tools" not in payload
-        self.audit_data.listing_errors.setdefault(
-            "tools",
+        self._record_stateless_tools_error(
             {
                 "outcome": "invalid_response",
                 "page_index": 0,

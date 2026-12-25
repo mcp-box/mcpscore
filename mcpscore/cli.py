@@ -1048,12 +1048,15 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             "Readiness for MCP %s: not assessed (no usable probe observations)",
             spec["readiness_target"],
         )
-    gated = [name for name, error in report.get("listing_errors", {}).items() if error.get("credential_refusal")]
+    # A name can come back redacted, when it contains a credential the caller sent.
+    gated: list[str] = [
+        name for name, error in report.get("listing_errors", {}).items() if error.get("credential_refusal")
+    ]
     if gated:
         logger.info(
             "Gated listings (not scored): the server refused %s for a credential, so checks that need them were "
             "skipped.",
-            ", ".join(LISTING_METHODS[name] for name in gated),
+            ", ".join(LISTING_METHODS.get(name, name) for name in gated),
         )
     skills = report.get("skills")
     if skills:

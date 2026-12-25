@@ -25,7 +25,7 @@ from mcpscore.tls import async_client
 
 URL = "https://gated.example/mcp"
 TOOL = {"name": "echo", "description": "Echo a message", "inputSchema": {"type": "object"}}
-EMPTY = {
+LISTINGS = {
     "resources/list": {"resources": []},
     "resources/templates/list": {"resourceTemplates": []},
     "prompts/list": {"prompts": []},
@@ -95,7 +95,7 @@ async def _session(
             error = {"code": -32602, "message": "Invalid cursor"}
             return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": error})
         else:
-            result = EMPTY[method]
+            result = LISTINGS[method]
         return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
 
     def mock_client(**kwargs: Any) -> httpx2.AsyncClient:
@@ -174,6 +174,7 @@ async def test_a_gated_tools_listing_makes_the_audit_partial(refuse: Refusal, ca
     # What the open session showed is still judged.
     assert verdicts["server_name_present"] is True
     assert verdicts[CAPABILITY_RULES["resources/list"]] is True
+    assert "server_exposes_primitive" in skipped
     assert "catalog_no_embedded_secrets" not in skipped
 
     report = auditor.get_audit_report()
@@ -231,3 +232,41 @@ def test_a_throttled_listing_is_not_a_gate_even_when_it_names_a_credential() -> 
 
     assert _refused_for_credential(MCPError(-32001, "API key is missing."), None) is True
     assert _refused_for_credential(MCPError(-32001, "API key is missing."), 429) is False
+
+
+@pytest.mark.parametrize("refuse", REFUSALS)
+async def test_a_primitive_seen_beside_gated_tools_is_scored(refuse: Refusal, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(LISTINGS, "prompts/list", {"prompts": [{"name": "summarize", "description": "Sum up"}]})
+
+    auditor = await _audit({"tools/list"}, refuse)
+
+    assert auditor.audit_data.partial is True
+    assert _verdicts(auditor)["server_exposes_primitive"] is True
+
+
+async def test_a_malformed_stateless_catalog_is_judged_behind_a_gated_session_listing(
+    probes: dict[str, ProbeResult],
+) -> None:
+    probes[PROBE_STATELESS_LIST] = ProbeResult(
+        PROBE_STATELESS_LIST,
+        ProbeOutcome.SUPPORTED,
+        {"result_type": "complete"},
+        payload={"resultType": "complete", "tools": [{"description": "no name"}]},
+    )
+
+    auditor = await _audit({"tools/list"}, _oauth_refusal(401))
+
+    assert auditor.audit_data.partial is False
+    assert auditor.audit_data.listing_errors["tools"]["outcome"] == "invalid_response"
+    assert _verdicts(auditor)[CAPABILITY_RULES["tools/list"]] is False
+
+
+async def test_a_sent_credential_equal_to_a_listing_name_does_not_break_the_outcome(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    auditor = await _audit({"resources/list"}, _oauth_refusal(401), headers={"X-API-Key": "resources"})
+
+    with caplog.at_level(logging.INFO, logger="mcpscore"):
+        log_audit_outcome(auditor)
+
+    assert "the server refused [redacted] for a credential" in caplog.text
