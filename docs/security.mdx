@@ -93,7 +93,8 @@ below follows from one of those limits.
   download, run or scan the package or its dependencies.
 - **MCP05**: injection happens when a tool runs with untrusted input. The
   audit never sends `tools/call`. [Smoke mode](/smoke-mode) calls your own
-  read-only tools with inputs derived from their schemas, not attack payloads.
+  read-only tools with inputs you configure or it derives from their schemas,
+  not attack payloads.
   The exceptions are opt-in: the [filesystem boundary check](/smoke-mode#check-that-file-tools-stay-in-their-root)
   sends file tools paths that try to escape their root, and the
   [network boundary check](/smoke-mode#check-that-fetch-tools-reach-only-what-they-should)

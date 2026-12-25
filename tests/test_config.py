@@ -172,6 +172,27 @@ def test_smoke_network_url_argument_is_configurable():
     assert probe == NetworkProbeConfig(tool="get", policy="deny-private", url_argument="target")
 
 
+def test_smoke_arguments_keep_each_tools_values():
+    config = parse(
+        '[smoke.arguments.get_order]\norder_id = "ord_123"\nlimit = 2\nratio = 0.5\nfull = true\n'
+        'tags = ["a"]\nfilter = {state = "open"}\n\n[smoke.arguments.ping]\n\n[smoke.arguments."files.read"]\np = "x"\n'
+    )
+
+    assert config.smoke_arguments == {
+        "get_order": {
+            "order_id": "ord_123",
+            "limit": 2,
+            "ratio": 0.5,
+            "full": True,
+            "tags": ["a"],
+            "filter": {"state": "open"},
+        },
+        "ping": {},
+        "files.read": {"p": "x"},
+    }
+    assert parse("[smoke]\n").smoke_arguments == {}
+
+
 def test_no_smoke_table_means_no_network_probe():
     assert parse("[smoke]\n").smoke_network is None
     assert parse('[smoke.filesystem]\nread_tool = "r"\n').smoke_network is None
@@ -181,7 +202,7 @@ def test_no_smoke_table_means_no_network_probe():
     ("text", "message"),
     [
         ('smoke = "on"\n', r"\[smoke\] must be a table"),
-        ("[smoke.http]\n", r"\[smoke\] has unexpected key\(s\) http; expected filesystem or network"),
+        ("[smoke.http]\n", r"\[smoke\] has unexpected key\(s\) http; expected filesystem, network, arguments"),
         ('[smoke]\nfilesystem = "read"\n', r"\[smoke.filesystem\] must be a table"),
         ('[smoke.filesystem]\nread_tool = "r"\ntool = "x"\n', r"unexpected key\(s\) tool; expected read_tool, "),
         ('[smoke.filesystem]\nread_tool = ""\n', r"read_tool must be a non-empty string"),
@@ -191,6 +212,10 @@ def test_no_smoke_table_means_no_network_probe():
             '[smoke.filesystem]\nwrite_tool = "w"\nwrite_content_argument = "path"\n',
             r"write_path_argument and write_content_argument must differ \(both are 'path'\)",
         ),
+        ('[smoke]\narguments = "echo"\n', r"\[smoke.arguments\] must be a table of tools"),
+        ('[smoke.arguments]\necho = "hi"\n', r"echo must be a table of arguments: \[smoke.arguments.echo\]"),
+        ("[smoke.arguments.echo]\nday = 2026-01-02\n", r"\[smoke.arguments.echo\] day holds a value JSON cannot"),
+        ("[smoke.arguments.echo]\nn = [{x = nan}]\n", r"\[smoke.arguments.echo\] n holds a value JSON cannot"),
         ('[smoke]\nnetwork = "fetch"\n', r"\[smoke.network\] must be a table"),
         ('[smoke.network]\npolicy = "allowlist"\n', r"\[smoke.network\] needs tool$"),
         ("[smoke.network]\n", r"\[smoke.network\] needs tool and policy"),

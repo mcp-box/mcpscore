@@ -8,8 +8,8 @@ scripts one smoke outcome:
 - ``honest``    — readOnlyHint, outputSchema honored, invalid args rejected.
 - ``dishonest`` — readOnlyHint, structuredContent violates its outputSchema.
 - ``sloppy``    — readOnlyHint, no outputSchema, accepts schema-invalid args.
-- ``writer``    — unannotated: the safety default must never call it (calling
-  it is wired to crash the process so a violation cannot pass unnoticed).
+- ``writer``    — unannotated: it answers one call with ``q: "sample"``, and any
+  other call crashes the process so a violation cannot pass unnoticed.
 
 Unknown tool names are rejected with the spec's exemplary protocol error
 (-32602). Deliberately stdlib-only, like its sibling fixtures: the point is a
@@ -39,6 +39,8 @@ RESULT_SCHEMA = {
 
 READ_ONLY = {"readOnlyHint": True}
 
+WRITER_CALLS: list[dict[str, Any]] = []
+
 TOOLS = [
     {"name": "honest", "inputSchema": STRING_ARG_SCHEMA, "outputSchema": RESULT_SCHEMA, "annotations": READ_ONLY},
     {"name": "dishonest", "inputSchema": STRING_ARG_SCHEMA, "outputSchema": RESULT_SCHEMA, "annotations": READ_ONLY},
@@ -67,9 +69,12 @@ def _handle_call(request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
     arguments = params.get("arguments") or {}
 
     if name == "writer":
-        # The safety default must never let this run; dying loudly turns a
+        # Only the configured sample may run, and only once; dying loudly turns a
         # violation into an unmistakable transport failure in the test.
-        sys.exit(13)
+        WRITER_CALLS.append(arguments)
+        if WRITER_CALLS != [{"q": "sample"}]:
+            sys.exit(13)
+        return _tool_result(request_id, {"result": "written"})
 
     if name not in ("honest", "dishonest", "sloppy"):
         return _error(request_id, -32602, f"Unknown tool: {name}")

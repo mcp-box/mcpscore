@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Give smoke mode real arguments for your tools.** A tool that needs an
+  existing order ID or a real path refuses the values `--smoke` derives from
+  its schema, so its check skipped. List a call that should work under
+  `[smoke.arguments.<tool>]` in `mcpscore.toml`, and mcpscore makes it once:
+  the new `smoke_sample_arguments` check fails on an error, and the same
+  answer is checked against the tool's `outputSchema`. Listing a write tool is
+  consent for that one call, without `--call-all`.
+
 ### Fixed
 
 - **A listing refused for a credential is skipped, not failed.** Some servers

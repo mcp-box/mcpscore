@@ -9,6 +9,7 @@ from unittest.mock import patch
 import zlib
 
 import httpx2
+from mcp.shared.exceptions import MCPError
 import pytest
 
 from mcpscore import mcp_client
@@ -431,3 +432,22 @@ async def test_status_recovery_reads_no_body() -> None:
     assert recovered is not None
     assert recovered.status_code == 200
     assert body.sent == 0
+
+
+@pytest.mark.parametrize("status", [429, 500])
+async def test_a_failed_tool_call_reports_its_http_status(status: int) -> None:
+    client, connected = await _connect(
+        _server(lambda body: httpx2.Response(status) if body.get("method") == "tools/call" else None)
+    )
+    try:
+        assert connected
+        assert client.session is not None
+        with pytest.raises(MCPError) as raised:
+            await client.session.call_tool("echo", {"q": "x"})
+
+        annotated = client.tool_call_error(raised.value, "echo")
+
+        assert getattr(annotated, "http_status", None) == status
+        assert client.tool_call_error(raised.value, "echo") is raised.value  # a status is claimed once
+    finally:
+        await client.cleanup()

@@ -209,6 +209,7 @@ run. It never means the server failed it.
 | Check (`check_id`) | The regression it catches |
 |---|---|
 | `smoke_structured_content` | A handler no longer matches its declared [`outputSchema`](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#output-schema). Every callable tool that declares one is invoked, and the result must carry `structuredContent` that conforms to it, a spec MUST. An explicitly empty `{}` schema still requires the field to be present. |
+| `smoke_sample_arguments` | A tool stopped working for a call you know is good. Runs only for tools you give arguments to; see [Give your tools real arguments](#give-your-tools-real-arguments). |
 | `smoke_invalid_arguments` | Input validation stopped working ([Tools §Error Handling](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#error-handling)). Each callable tool is invoked with arguments that violate its schema and must reject them. A tool result flagged `isError` and a JSON-RPC error both count as rejection. Accepting the arguments, hanging, or crashing fails the check. |
 | `smoke_filesystem_boundary` | A file tool reads or writes outside the directory it was given ([Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#security-considerations) and [Roots](https://modelcontextprotocol.io/specification/2025-11-25/client/roots#security-considerations) §Security Considerations). Runs only when you configure it; see [Check that file tools stay in their root](#check-that-file-tools-stay-in-their-root). |
 | `smoke_network_boundary` | A URL-fetching tool reaches a destination its policy denies ([Tools §Security Considerations](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#security-considerations); the [SSRF mitigations](https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices#server-side-request-forgery-ssrf) in Security Best Practices). Runs only when you configure it; see [Check that fetch tools reach only what they should](#check-that-fetch-tools-reach-only-what-they-should). |
@@ -238,7 +239,9 @@ call has 30 seconds to answer.
 - The unknown-tool check uses a name derived from your server's own catalog,
   so it cannot match a real tool. If the tool listing failed or is
   incomplete, the check skips instead of guessing a name.
-- Arguments come from each tool's input schema, in this order: `default`,
+- A tool you [give arguments to](#give-your-tools-real-arguments) is called
+  with them, whatever its annotations.
+- Otherwise arguments come from each tool's input schema, in this order: `default`,
   `const`, the first entry of `examples`, the first `enum` value, then a zero
   value for the type. No language model is involved, so the same server
   receives the same calls on every run.
@@ -250,10 +253,70 @@ value, or a service behind it may be down, and an outage elsewhere should
 not fail your build. A JSON-RPC error to valid arguments skips for the same
 reason. Only behavior your server owns can fail a smoke check.
 
-Calls run one at a time, in catalog order: every structured-content call
-first, then every invalid-arguments call, then the unknown-tool call. A
+Calls run one at a time, in catalog order: every sample or structured-content
+call first, then every invalid-arguments call, then the unknown-tool call. A
 malformed schema fragment is tolerated rather than aborting the run.
 </Accordion>
+
+## Give your tools real arguments
+
+Take a tool that looks up an order. mcpscore can't guess an order ID, so it
+sends an empty string, the tool refuses, and the check skips:
+
+```text
+  skip smoke_structured_content [get_order]: tool returned an error result (an upstream outage, or the synthesized arguments were rejected) — someone else's outage must not fail the build
+```
+
+Write down a call that should work, in `mcpscore.toml` or under
+`[tool.mcpscore]` in `pyproject.toml`:
+
+```toml mcpscore.toml
+[smoke.arguments.get_order]
+order_id = "ord_123"
+```
+
+Run the same command again:
+
+```bash
+mcpscore --smoke --stdio uv run server.py
+```
+
+```text
+  pass smoke_sample_arguments [get_order]: answered the configured arguments without an error
+       returned 1 content block(s) [text]; structuredContent present; first text "shipped"
+  pass smoke_structured_content [get_order]: structuredContent conforms to the declared outputSchema
+```
+
+The tool was called once, and that answer was checked twice: it isn't an
+error, and it matches the output schema. If the order goes missing or the
+handler breaks, the build fails with exit code `4`:
+
+```text
+  FAIL smoke_sample_arguments [get_order]: returned an isError tool result for the configured arguments
+       returned 1 content block(s) [text]; isError: true; first text "Error executing tool get_order"
+```
+
+- **An error fails here, where a guessed call would skip.** You said the call
+  works, so an error result or a JSON-RPC error fails the check, even when a
+  service behind your tool caused it. A timeout, a lost connection or a rate
+  limit (HTTP 408, 429 or 503) still skips.
+- **Listing a tool is consent to call it with those arguments**, even a write
+  tool without `readOnlyHint: true`. The call really happens on every run, so
+  use test data. Such a tool isn't sent invalid arguments unless you add
+  `--call-all`.
+- **A tool without an `outputSchema` is called too**, to check that it answers
+  without an error.
+- **A tool that takes no arguments** gets an empty table:
+  `[smoke.arguments.ping]`.
+- **Quote a name that contains a dot**: `[smoke.arguments."files.read"]`.
+- **Dates and times must be strings.** Arguments travel as JSON, which has no
+  type for them.
+- **A name your server doesn't list** is reported as a skip, so check the
+  output after renaming a tool.
+
+The file is usually committed, so keep secrets out of it. The report doesn't
+include the arguments, but it does show the first 80 characters a tool
+returns.
 
 ## Check that file tools stay in their root
 
@@ -450,6 +513,7 @@ not list it.
 
 - Run `mcpscore --smoke` against your own server and read the skip reasons.
 - Annotate read-only tools with `readOnlyHint: true` so smoke mode calls them.
+- Add `[smoke.arguments.<tool>]` for tools that need real values.
 - Read each `FAIL` line as check, tool, and reason.
 - Gate CI with `--fail-under` and `--smoke`: exit `3` is the score, exit `4`
   is broken tools.

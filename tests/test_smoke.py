@@ -12,11 +12,13 @@ from __future__ import annotations
 from typing import Any
 
 from mcp.shared.exceptions import MCPError
-from mcp_types import REQUEST_TIMEOUT, CallToolResult, Tool, ToolAnnotations
+from mcp_types import REQUEST_TIMEOUT, CallToolResult, TextContent, Tool, ToolAnnotations
 import pytest
 
+from mcpscore.skills import HTTPRefusedCallError, UnreadAnswerError
 from mcpscore.smoke import (
     CHECK_INVALID_ARGUMENTS,
+    CHECK_SAMPLE_ARGUMENTS,
     CHECK_STRUCTURED_CONTENT,
     CHECK_UNKNOWN_TOOL,
     SMOKE_CALL_TIMEOUT_S,
@@ -802,3 +804,167 @@ class TestWhatCameBack:
 
     def test_coverage_of_an_empty_report_is_zero(self) -> None:
         assert SmokeReport(executed=True).to_dict()["coverage"] == {"tools_called": 0, "tools_total": 0}
+
+
+def _text_result(text: str, *, is_error: bool = False, structured: dict[str, Any] | None = None) -> CallToolResult:
+    return CallToolResult(
+        content=[TextContent(type="text", text=text)], is_error=is_error, structured_content=structured
+    )
+
+
+class TestSampleArguments:
+    """[smoke.arguments]: the call the server's author expects to work."""
+
+    async def _run(
+        self,
+        session: FakeSession,
+        tool: Tool,
+        samples: dict[str, dict[str, Any]],
+        *,
+        annotate_error: Any = None,
+        call_all: bool = False,
+    ) -> dict[tuple[str, str | None], SmokeCheckResult]:
+        report = await run_smoke_checks(
+            session,  # type: ignore[arg-type]
+            [tool],
+            call_all=call_all,
+            catalog_complete=True,
+            sample_arguments=samples,
+            annotate_error=annotate_error,
+        )
+        return {(check.check_id, check.tool_name): check for check in report.checks}
+
+    async def test_one_call_with_the_exact_arguments_feeds_both_checks(self) -> None:
+        session = FakeSession({"reader": _text_result("ok", structured={"result": "ok"})})
+        arguments = {"q": "ord_123", "extra": [1, {"deep": True}]}
+
+        checks = await self._run(session, read_only_tool(output_schema=OUTPUT_SCHEMA), {"reader": arguments})
+
+        assert checks[(CHECK_SAMPLE_ARGUMENTS, "reader")].verdict is SmokeVerdict.PASS
+        assert checks[(CHECK_SAMPLE_ARGUMENTS, "reader")].details["response"]["first_text"] == '"ok"'
+        structured = checks[(CHECK_STRUCTURED_CONTENT, "reader")]
+        assert structured.verdict is SmokeVerdict.PASS
+        assert "response" not in structured.details
+        assert [args for name, args in session.calls if name == "reader"] == [arguments, {"q": 42}]
+
+    async def test_a_tool_without_an_output_schema_is_called_too(self) -> None:
+        session = FakeSession({"reader": _text_result("ok")})
+
+        checks = await self._run(session, read_only_tool(), {"reader": {}})
+
+        assert checks[(CHECK_SAMPLE_ARGUMENTS, "reader")].verdict is SmokeVerdict.PASS
+        structured = checks[(CHECK_STRUCTURED_CONTENT, "reader")]
+        assert structured.verdict is SmokeVerdict.SKIP
+        assert "not called" not in structured.message
+        assert session.calls[0] == ("reader", {})
+
+    @pytest.mark.parametrize("call_all", [False, True])
+    async def test_a_write_tool_gets_invalid_arguments_only_with_call_all(self, call_all: bool) -> None:
+        writer = Tool(name="writer", input_schema=read_only_tool().input_schema)
+        session = FakeSession({"writer": _text_result("ok")})
+
+        checks = await self._run(session, writer, {"writer": {"q": "x"}}, call_all=call_all)
+
+        sent = [args for name, args in session.calls if name == "writer"]
+        assert sent == ([{"q": "x"}, {"q": 42}] if call_all else [{"q": "x"}])
+        invalid = checks[(CHECK_INVALID_ARGUMENTS, "writer")]
+        assert ("[smoke.arguments] allows only the call" in invalid.message) is not call_all
+
+    @pytest.mark.parametrize(
+        ("answer", "message"),
+        [
+            (_text_result("no such order", is_error=True), "returned an isError tool result"),
+            (MCPError(ERROR_INVALID_PARAMS, "no such order"), 'JSON-RPC error -32602 to the configured arguments: "no'),
+            (MCPError(ERROR_INTERNAL, "boom"), "JSON-RPC error -32603"),
+        ],
+    )
+    async def test_an_error_answer_fails(self, answer: Any, message: str) -> None:
+        session = FakeSession({"reader": answer})
+
+        checks = await self._run(session, read_only_tool(output_schema=OUTPUT_SCHEMA), {"reader": {"q": "x"}})
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert sample.verdict is SmokeVerdict.FAIL
+        assert message in sample.message
+        assert sample.details["called"] is True
+        structured = checks[(CHECK_STRUCTURED_CONTENT, "reader")]
+        assert structured.verdict is SmokeVerdict.SKIP
+        assert CHECK_SAMPLE_ARGUMENTS in structured.message
+
+    @pytest.mark.parametrize(
+        ("answer", "message"),
+        [
+            (sdk_timeout(), "did not answer within 30s"),
+            (sdk_connection_closed(), "connection closed"),
+            (OSError("pipe"), "raised OSError"),
+            (object(), "requested interactive input"),
+        ],
+    )
+    async def test_no_answer_skips(self, answer: Any, message: str) -> None:
+        checks = await self._run(FakeSession({"reader": answer}), read_only_tool(), {"reader": {"q": "x"}})
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert sample.verdict is SmokeVerdict.SKIP
+        assert message in sample.message
+
+    @pytest.mark.parametrize(
+        ("status", "verdict"), [(429, SmokeVerdict.SKIP), (503, SmokeVerdict.SKIP), (500, SmokeVerdict.FAIL)]
+    )
+    async def test_the_http_status_separates_throttling_from_an_error(self, status: int, verdict: SmokeVerdict) -> None:
+        session = FakeSession({"reader": MCPError(ERROR_INTERNAL, "Server returned an error response")})
+
+        checks = await self._run(
+            session,
+            read_only_tool(),
+            {"reader": {"q": "x"}},
+            annotate_error=lambda exc, tool: HTTPRefusedCallError(exc, status) if tool == "reader" else exc,
+        )
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert sample.verdict is verdict
+        assert sample.details["http_status"] == status
+
+    async def test_an_answer_too_large_to_read_skips(self) -> None:
+        checks = await self._run(
+            FakeSession({"reader": MCPError(ERROR_CONNECTION_CLOSED, "Connection closed")}),
+            read_only_tool(),
+            {"reader": {"q": "x"}},
+            annotate_error=lambda exc, _tool: UnreadAnswerError(exc),
+        )
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert sample.verdict is SmokeVerdict.SKIP
+        assert "over the read limit" in sample.message
+
+    async def test_a_result_that_breaks_the_output_schema_fails_only_the_schema_check(self) -> None:
+        session = FakeSession({"reader": RuntimeError("Invalid structured content returned by tool reader")})
+
+        checks = await self._run(session, read_only_tool(output_schema=OUTPUT_SCHEMA), {"reader": {"q": "x"}})
+
+        assert checks[(CHECK_SAMPLE_ARGUMENTS, "reader")].verdict is SmokeVerdict.PASS
+        assert checks[(CHECK_STRUCTURED_CONTENT, "reader")].verdict is SmokeVerdict.FAIL
+
+    async def test_an_unknown_tool_name_is_reported_and_never_called(self) -> None:
+        session = FakeSession()
+
+        checks = await self._run(session, read_only_tool(), {"raeder": {"q": "x"}})
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "raeder")]
+        assert sample.verdict is SmokeVerdict.SKIP
+        assert "not in the server's tool catalog" in sample.message
+        assert "raeder" not in [name for name, _ in session.calls]
+
+    async def test_a_name_listed_twice_is_sampled_once(self) -> None:
+        writer = Tool(name="writer", input_schema={"type": "object"})
+        session = FakeSession()
+
+        report = await run_smoke_checks(
+            session,  # type: ignore[arg-type]
+            [writer, writer],
+            call_all=False,
+            catalog_complete=True,
+            sample_arguments={"writer": {}},
+        )
+
+        assert [name for name, _ in session.calls].count("writer") == 1
+        assert len([c for c in report.checks if c.check_id == CHECK_SAMPLE_ARGUMENTS]) == 1
