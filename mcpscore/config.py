@@ -17,6 +17,9 @@ A team turns rules off and re-ranks the rest by severity name, keyed on
     tool = "fetch"  # --smoke probes which destinations this tool reaches
     policy = "allowlist"
 
+    [smoke.arguments.get_order]
+    order_id = "ord_123"  # --smoke calls get_order with these arguments
+
 The configuration changes the score for the run that used it and nothing
 else: the website and the badge never see one (the backend never constructs
 a ``RuleConfig``), and the JSON report records what was applied. The gate
@@ -32,6 +35,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
 import hashlib
+import math
 from pathlib import Path
 import tomllib
 from typing import TYPE_CHECKING, Any
@@ -63,7 +67,7 @@ _SEVERITY_HINT = ", ".join(_SEVERITY_NAMES[:-1]) + f", or {_SEVERITY_NAMES[-1]}"
 
 _FILESYSTEM_KEYS = tuple(f.name for f in fields(FilesystemProbeConfig))
 _NETWORK_KEYS = tuple(f.name for f in fields(NetworkProbeConfig))
-_SMOKE_TABLES = ("filesystem", "network")
+_SMOKE_TABLES = ("filesystem", "network", "arguments")
 
 
 class ConfigError(ValueError):
@@ -90,6 +94,8 @@ class RuleConfig:
         smoke_filesystem: The ``[smoke.filesystem]`` table, or ``None``. It
             configures a ``--smoke`` check and never changes the score.
         smoke_network: The ``[smoke.network]`` table, or ``None``; likewise.
+        smoke_arguments: The ``[smoke.arguments.<tool>]`` tables: the
+            arguments ``--smoke`` calls each named tool with; likewise.
 
     """
 
@@ -101,6 +107,7 @@ class RuleConfig:
     retired: tuple[tuple[str, str], ...] = ()
     smoke_filesystem: FilesystemProbeConfig | None = None
     smoke_network: NetworkProbeConfig | None = None
+    smoke_arguments: Mapping[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def disabled(self) -> tuple[str, ...]:
@@ -248,6 +255,7 @@ class RuleConfig:
             retired=tuple(retired),
             smoke_filesystem=_parse_filesystem(smoke.get("filesystem"), source),
             smoke_network=_parse_network(smoke.get("network"), source),
+            smoke_arguments=_parse_arguments(smoke.get("arguments", {}), source),
         )
 
 
@@ -258,7 +266,7 @@ def _smoke_tables(smoke: object, source: str) -> dict[str, Any]:
     unexpected = sorted(set(smoke) - set(_SMOKE_TABLES))
     if unexpected:
         raise ConfigError(
-            f"{source}: [smoke] has unexpected key(s) {', '.join(unexpected)}; expected {' or '.join(_SMOKE_TABLES)}"
+            f"{source}: [smoke] has unexpected key(s) {', '.join(unexpected)}; expected {', '.join(_SMOKE_TABLES)}"
         )
     return smoke
 
@@ -278,6 +286,35 @@ def _string_table(table: object, name: str, keys: tuple[str, ...], source: str) 
             raise ConfigError(f"{source}: [smoke.{name}] {key} must be a non-empty string")
         values[key] = value
     return values
+
+
+def _parse_arguments(tables: object, source: str) -> dict[str, dict[str, Any]]:
+    """Validate ``[smoke.arguments]``: one table per tool, holding only values JSON can carry."""
+    if not isinstance(tables, dict):
+        raise ConfigError(f"{source}: [smoke.arguments] must be a table of tools")
+    for tool, arguments in tables.items():
+        if not isinstance(arguments, dict):
+            raise ConfigError(
+                f"{source}: [smoke.arguments] {tool} must be a table of arguments: [smoke.arguments.{tool}]"
+            )
+        for name, value in arguments.items():
+            if not _is_json(value):
+                raise ConfigError(
+                    f"{source}: [smoke.arguments.{tool}] {name} holds a value JSON cannot carry "
+                    "(a date, a time, inf or nan); write it as a string"
+                )
+    return tables
+
+
+def _is_json(value: object) -> bool:
+    """Whether a parsed TOML value has a JSON form, all the way down."""
+    if isinstance(value, dict):
+        return all(_is_json(item) for item in value.values())
+    if isinstance(value, list):
+        return all(_is_json(item) for item in value)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, str | int)
 
 
 def _parse_network(table: object, source: str) -> NetworkProbeConfig | None:

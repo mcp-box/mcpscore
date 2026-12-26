@@ -69,7 +69,7 @@ These flags call the server's tools. See [smoke mode](/smoke-mode).
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--smoke` | off | After the audit, calls tools annotated `readOnlyHint: true` and checks output schemas, invalid-argument rejection, and unknown-tool rejection. Never changes the score. A failed check exits `4`. Needs a live session: skipped on partial and modern-only audits, refused with `--package`. |
+| `--smoke` | off | After the audit, calls tools annotated `readOnlyHint: true`, and tools you [give arguments to](/smoke-mode#give-your-tools-real-arguments), and checks output schemas, invalid-argument rejection, and unknown-tool rejection. Never changes the score. A failed check exits `4`. Needs a live session: skipped on partial and modern-only audits, refused with `--package`. |
 | `--call-all` | off | With `--smoke`, calls every tool, including ones that write, delete, or send. Refused without `--smoke`. |
 
 ## Authentication

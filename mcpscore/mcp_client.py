@@ -1681,6 +1681,10 @@ class MCPClient:
         status = self._refused_calls.pop(key, None)
         return exc if status is None else HTTPRefusedCallError(exc, status)
 
+    def tool_call_error(self, exc: MCPError, tool: str) -> MCPError:
+        """Attach the HTTP error status a failed ``tools/call`` got, if any, to its error."""
+        return self._with_http_status(exc, "tools/call", {"name": tool})
+
     async def read_resource_contents(self, uri: str) -> list[dict[str, Any]]:
         """Read one resource and return its contents as wire-shaped dicts (``text`` or base64 ``blob``).
 

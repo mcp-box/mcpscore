@@ -28,7 +28,7 @@ from mcpscore.probes import PROBE_UNAUTHENTICATED, credential_refused, failure_c
 from mcpscore.report_evidence import evidence_preview
 from mcpscore.rules.base import RuleSeverity
 from mcpscore.sarif import build_sarif
-from mcpscore.smoke import SmokeReport, SmokeVerdict, run_smoke_checks
+from mcpscore.smoke import CHECK_SAMPLE_ARGUMENTS, SmokeReport, SmokeVerdict, run_smoke_checks
 from mcpscore.smoke_filesystem import (
     CHECK_FILESYSTEM_BOUNDARY,
     FS_ROOT_PLACEHOLDER,
@@ -1142,8 +1142,13 @@ def log_smoke_outcome(smoke: SmokeReport) -> None:
         "every tool called (--call-all)" if smoke.call_all else "only readOnlyHint: true tools called (see --call-all)"
     )
     if not smoke.call_all:
-        for check_id, table in ((CHECK_FILESYSTEM_BOUNDARY, "filesystem"), (CHECK_NETWORK_BOUNDARY, "network")):
-            consented = sorted({c.tool_name for c in smoke.checks if c.check_id == check_id and c.tool_name})
+        for check_id, table in (
+            (CHECK_SAMPLE_ARGUMENTS, "arguments"),
+            (CHECK_FILESYSTEM_BOUNDARY, "filesystem"),
+            (CHECK_NETWORK_BOUNDARY, "network"),
+        ):
+            named = {c.tool_name for c in smoke.checks if c.check_id == check_id and c.tool_name}
+            consented = sorted(named & smoke.catalog_tools)
             if consented:
                 scope += f", plus the [smoke.{table}] tools {', '.join(consented)}"
     logger.info(
@@ -1316,6 +1321,8 @@ async def run_smoke_phase(
         auditor.audit_data.tools,
         call_all=args.call_all,
         catalog_complete="tools" not in auditor.audit_data.incomplete_listings,
+        sample_arguments=config.smoke_arguments if config is not None else None,
+        annotate_error=client.tool_call_error,
     )
     probe_config = config.smoke_filesystem if config is not None else None
     if probe_config is not None:

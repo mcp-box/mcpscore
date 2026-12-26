@@ -14,11 +14,12 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from mcpscore import MCPClient, StdioCommand
 from mcpscore.smoke import (
     CHECK_INVALID_ARGUMENTS,
+    CHECK_SAMPLE_ARGUMENTS,
     CHECK_STRUCTURED_CONTENT,
     CHECK_UNKNOWN_TOOL,
     SmokeReport,
@@ -32,7 +33,9 @@ if TYPE_CHECKING:
 SERVER = str(Path(__file__).parent / "stdio_smoke_server.py")
 
 
-async def _run_against_fixture(*, call_all: bool, only_tools: set[str] | None = None) -> SmokeReport:
+async def _run_against_fixture(
+    *, call_all: bool, only_tools: set[str] | None = None, sample_arguments: dict[str, dict[str, Any]] | None = None
+) -> SmokeReport:
     client = MCPClient()
     try:
         success, _transport = await client.detect_and_connect(StdioCommand(command=sys.executable, args=(SERVER,)))
@@ -42,12 +45,29 @@ async def _run_against_fixture(*, call_all: bool, only_tools: set[str] | None = 
         if only_tools is not None:
             tools = [tool for tool in tools if tool.name in only_tools]
         assert client.session is not None
-        return await run_smoke_checks(client.session, tools, call_all=call_all, catalog_complete=True)
+        return await run_smoke_checks(
+            client.session,
+            tools,
+            call_all=call_all,
+            catalog_complete=True,
+            sample_arguments=sample_arguments,
+            annotate_error=client.tool_call_error,
+        )
     finally:
         await client.cleanup()
 
 
 class TestSmokeRealProcess:
+    async def test_a_write_tool_gets_its_sample_call_once_and_nothing_else(self) -> None:
+        # The fixture kills the server on any other call to writer, which would fail the unknown-tool check too.
+        report = await _run_against_fixture(call_all=False, sample_arguments={"writer": {"q": "sample"}})
+
+        by_subject = {(check.check_id, check.tool_name): check for check in report.checks}
+        assert by_subject[(CHECK_SAMPLE_ARGUMENTS, "writer")].verdict is SmokeVerdict.PASS
+        assert by_subject[(CHECK_STRUCTURED_CONTENT, "writer")].verdict is SmokeVerdict.PASS
+        assert by_subject[(CHECK_INVALID_ARGUMENTS, "writer")].verdict is SmokeVerdict.SKIP
+        assert by_subject[(CHECK_UNKNOWN_TOOL, None)].verdict is SmokeVerdict.PASS
+
     async def test_verdicts_against_the_fixture_server(self) -> None:
         report = await _run_against_fixture(call_all=False)
 

@@ -9,14 +9,23 @@ in test_smoke_stdio_e2e.py against a fixture server.
 
 from __future__ import annotations
 
+import gc
+import logging
 from typing import Any
+import weakref
 
+import anyio
+from mcp import ClientSession
 from mcp.shared.exceptions import MCPError
-from mcp_types import REQUEST_TIMEOUT, CallToolResult, Tool, ToolAnnotations
+from mcp_types import REQUEST_TIMEOUT, CallToolResult, TextContent, Tool, ToolAnnotations
 import pytest
 
+from mcpscore import smoke
+from mcpscore.cli import log_smoke_outcome
+from mcpscore.skills import HTTPRefusedCallError, UnreadAnswerError
 from mcpscore.smoke import (
     CHECK_INVALID_ARGUMENTS,
+    CHECK_SAMPLE_ARGUMENTS,
     CHECK_STRUCTURED_CONTENT,
     CHECK_UNKNOWN_TOOL,
     SMOKE_CALL_TIMEOUT_S,
@@ -460,7 +469,6 @@ class TestInvalidArgumentsCheck:
 
     async def test_synthesis_exception_skips_instead_of_aborting(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Defense in depth: any unexpected synthesis raise becomes a skip verdict."""
-        from mcpscore import smoke
 
         def boom(_schema: object) -> dict[str, Any] | None:
             raise RuntimeError("synthetic boom")
@@ -802,3 +810,252 @@ class TestWhatCameBack:
 
     def test_coverage_of_an_empty_report_is_zero(self) -> None:
         assert SmokeReport(executed=True).to_dict()["coverage"] == {"tools_called": 0, "tools_total": 0}
+
+
+def _text_result(text: str, *, is_error: bool = False, structured: dict[str, Any] | None = None) -> CallToolResult:
+    return CallToolResult(
+        content=[TextContent(type="text", text=text)], is_error=is_error, structured_content=structured
+    )
+
+
+class TestSampleArguments:
+    """[smoke.arguments]: the call the server's author expects to work."""
+
+    async def _run(
+        self,
+        session: FakeSession,
+        tool: Tool,
+        samples: dict[str, dict[str, Any]],
+        *,
+        annotate_error: Any = None,
+        call_all: bool = False,
+    ) -> dict[tuple[str, str | None], SmokeCheckResult]:
+        report = await run_smoke_checks(
+            session,  # type: ignore[arg-type]
+            [tool],
+            call_all=call_all,
+            catalog_complete=True,
+            sample_arguments=samples,
+            annotate_error=annotate_error,
+        )
+        return {(check.check_id, check.tool_name): check for check in report.checks}
+
+    async def test_one_call_with_the_exact_arguments_feeds_both_checks(self) -> None:
+        session = FakeSession({"reader": _text_result("ok", structured={"result": "ok"})})
+        arguments = {"q": "ord_123", "extra": [1, {"deep": True}]}
+
+        checks = await self._run(session, read_only_tool(output_schema=OUTPUT_SCHEMA), {"reader": arguments})
+
+        assert checks[(CHECK_SAMPLE_ARGUMENTS, "reader")].verdict is SmokeVerdict.PASS
+        assert checks[(CHECK_SAMPLE_ARGUMENTS, "reader")].details["response"]["first_text"] == '"ok"'
+        structured = checks[(CHECK_STRUCTURED_CONTENT, "reader")]
+        assert structured.verdict is SmokeVerdict.PASS
+        assert "response" not in structured.details
+        assert [args for name, args in session.calls if name == "reader"] == [arguments, {"q": 42}]
+
+    async def test_a_tool_without_an_output_schema_is_called_too(self) -> None:
+        session = FakeSession({"reader": _text_result("ok")})
+
+        checks = await self._run(session, read_only_tool(), {"reader": {}})
+
+        assert checks[(CHECK_SAMPLE_ARGUMENTS, "reader")].verdict is SmokeVerdict.PASS
+        structured = checks[(CHECK_STRUCTURED_CONTENT, "reader")]
+        assert structured.verdict is SmokeVerdict.SKIP
+        assert "not called" not in structured.message
+        assert session.calls[0] == ("reader", {})
+
+    @pytest.mark.parametrize("call_all", [False, True])
+    async def test_a_write_tool_gets_invalid_arguments_only_with_call_all(self, call_all: bool) -> None:
+        writer = Tool(name="writer", input_schema=read_only_tool().input_schema)
+        session = FakeSession({"writer": _text_result("ok")})
+
+        checks = await self._run(session, writer, {"writer": {"q": "x"}}, call_all=call_all)
+
+        sent = [args for name, args in session.calls if name == "writer"]
+        assert sent == ([{"q": "x"}, {"q": 42}] if call_all else [{"q": "x"}])
+        invalid = checks[(CHECK_INVALID_ARGUMENTS, "writer")]
+        assert ("[smoke.arguments] allows only the call" in invalid.message) is not call_all
+
+    @pytest.mark.parametrize(
+        ("answer", "message"),
+        [
+            (_text_result("no such order", is_error=True), "returned an isError tool result"),
+            (MCPError(ERROR_INVALID_PARAMS, "no such order"), 'JSON-RPC error -32602 to the configured arguments: "no'),
+            (MCPError(ERROR_INTERNAL, "boom"), "JSON-RPC error -32603"),
+        ],
+    )
+    async def test_an_error_answer_fails(self, answer: Any, message: str) -> None:
+        session = FakeSession({"reader": answer})
+
+        checks = await self._run(session, read_only_tool(output_schema=OUTPUT_SCHEMA), {"reader": {"q": "x"}})
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert sample.verdict is SmokeVerdict.FAIL
+        assert message in sample.message
+        assert sample.details["called"] is True
+        structured = checks[(CHECK_STRUCTURED_CONTENT, "reader")]
+        assert structured.verdict is SmokeVerdict.SKIP
+        assert CHECK_SAMPLE_ARGUMENTS in structured.message
+
+    @pytest.mark.parametrize(
+        ("answer", "message"),
+        [
+            (sdk_timeout(), "did not answer within 30s"),
+            (sdk_connection_closed(), "connection closed"),
+            (OSError("pipe"), "raised OSError"),
+            (object(), "requested interactive input"),
+        ],
+    )
+    async def test_no_answer_skips(self, answer: Any, message: str) -> None:
+        checks = await self._run(FakeSession({"reader": answer}), read_only_tool(), {"reader": {"q": "x"}})
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert sample.verdict is SmokeVerdict.SKIP
+        assert message in sample.message
+
+    @pytest.mark.parametrize(
+        ("status", "verdict"), [(429, SmokeVerdict.SKIP), (503, SmokeVerdict.SKIP), (500, SmokeVerdict.FAIL)]
+    )
+    async def test_the_http_status_separates_throttling_from_an_error(self, status: int, verdict: SmokeVerdict) -> None:
+        session = FakeSession({"reader": MCPError(ERROR_INTERNAL, "Server returned an error response")})
+
+        checks = await self._run(
+            session,
+            read_only_tool(),
+            {"reader": {"q": "x"}},
+            annotate_error=lambda exc, tool: HTTPRefusedCallError(exc, status) if tool == "reader" else exc,
+        )
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert sample.verdict is verdict
+        assert sample.details["http_status"] == status
+
+    async def test_an_answer_too_large_to_read_skips(self) -> None:
+        checks = await self._run(
+            FakeSession({"reader": MCPError(ERROR_CONNECTION_CLOSED, "Connection closed")}),
+            read_only_tool(),
+            {"reader": {"q": "x"}},
+            annotate_error=lambda exc, _tool: UnreadAnswerError(exc),
+        )
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert sample.verdict is SmokeVerdict.SKIP
+        assert "over the read limit" in sample.message
+
+    async def test_a_result_that_breaks_the_output_schema_fails_only_the_schema_check(self) -> None:
+        session = FakeSession({"reader": RuntimeError("Invalid structured content returned by tool reader")})
+
+        checks = await self._run(session, read_only_tool(output_schema=OUTPUT_SCHEMA), {"reader": {"q": "x"}})
+
+        assert checks[(CHECK_SAMPLE_ARGUMENTS, "reader")].verdict is SmokeVerdict.PASS
+        assert checks[(CHECK_STRUCTURED_CONTENT, "reader")].verdict is SmokeVerdict.FAIL
+
+    @pytest.mark.parametrize("output_schema", [None, OUTPUT_SCHEMA])
+    async def test_a_transport_runtime_error_is_not_an_answer(self, output_schema: dict[str, Any] | None) -> None:
+        session = FakeSession({"reader": RuntimeError("Cannot send a request, as the client has been closed.")})
+
+        checks = await self._run(session, read_only_tool(output_schema=output_schema), {"reader": {"q": "x"}})
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert (sample.verdict, sample.message) == (SmokeVerdict.SKIP, "tools/call raised RuntimeError")
+        assert "called" not in sample.details
+        assert checks[(CHECK_STRUCTURED_CONTENT, "reader")].verdict is SmokeVerdict.SKIP
+        assert "crashed: RuntimeError" in checks[(CHECK_INVALID_ARGUMENTS, "reader")].message
+
+    async def test_an_unknown_tool_name_is_reported_and_never_called(self) -> None:
+        session = FakeSession()
+
+        checks = await self._run(session, read_only_tool(), {"raeder": {"q": "x"}})
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "raeder")]
+        assert sample.verdict is SmokeVerdict.SKIP
+        assert "not in the server's tool catalog" in sample.message
+        assert "raeder" not in [name for name, _ in session.calls]
+
+    async def test_a_name_listed_twice_is_called_once_and_both_entries_judge_that_answer(self) -> None:
+        tool = read_only_tool(output_schema=OUTPUT_SCHEMA)
+        session = FakeSession({"reader": _text_result("ok", structured={"result": "ok"})})
+
+        report = await run_smoke_checks(
+            session,  # type: ignore[arg-type]
+            [tool, tool],
+            call_all=False,
+            catalog_complete=True,
+            sample_arguments={"reader": {"q": "x"}},
+        )
+
+        assert [args for name, args in session.calls if name == "reader"] == [{"q": "x"}, {"q": 42}, {"q": 42}]
+        assert len([c for c in report.checks if c.check_id == CHECK_SAMPLE_ARGUMENTS]) == 1
+        structured = [c.verdict for c in report.checks if c.check_id == CHECK_STRUCTURED_CONTENT]
+        assert structured == [SmokeVerdict.PASS, SmokeVerdict.PASS]
+
+    async def test_an_answer_is_released_once_its_tool_is_judged(self) -> None:
+        first: list[weakref.ref[CallToolResult]] = []
+        alive: list[bool] = []
+
+        class Session(FakeSession):
+            async def call_tool(self, name: str, arguments: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+                if name == "second" and arguments == {"q": "x"}:
+                    gc.collect()
+                    alive.append(first[0]() is not None)
+                result = _text_result("ok")
+                if name == "first" and not first:
+                    first.append(weakref.ref(result))
+                return result
+
+        tools = [read_only_tool("first"), read_only_tool("second")]
+        await run_smoke_checks(
+            Session(),  # type: ignore[arg-type]
+            tools,
+            call_all=False,
+            catalog_complete=True,
+            sample_arguments={"first": {"q": "x"}, "second": {"q": "x"}},
+        )
+
+        assert alive == [False]
+
+    async def test_a_misspelled_name_does_not_count_as_a_tool(self, caplog: pytest.LogCaptureFixture) -> None:
+        report = await run_smoke_checks(
+            FakeSession(),  # type: ignore[arg-type]
+            [read_only_tool()],
+            call_all=False,
+            catalog_complete=True,
+            sample_arguments={"raeder": {}},
+        )
+        report.checks.append(SmokeCheckResult("smoke_network_boundary", SmokeVerdict.SKIP, "not listed", "fecth"))
+
+        with caplog.at_level(logging.INFO):
+            log_smoke_outcome(report)
+
+        assert (report.tools_called, report.tools_total) == (1, 1)
+        assert "plus the" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("schema", "answer"),
+    [
+        (OUTPUT_SCHEMA, {}),
+        (OUTPUT_SCHEMA, {"structured_content": {"wrong_key": 1}}),
+        ({"$ref": "#/$defs/missing"}, {"structured_content": {}}),
+        ({"type": "no-such-type"}, {"structured_content": {}}),
+    ],
+)
+async def test_the_sdk_words_its_output_schema_errors_as_expected(schema: dict[str, Any], answer: Any) -> None:
+    """The SDK has no type for these errors, so the checks recognize its text."""
+    send, receive = anyio.create_memory_object_stream[Any](1)
+    async with send, receive:
+        session = ClientSession(receive, send)
+        session._tool_output_schemas["reader"] = schema
+
+        with pytest.raises(RuntimeError) as raised:
+            await session.validate_tool_result("reader", CallToolResult(content=[], **answer))
+
+    assert smoke._breaks_output_schema(raised.value)
+
+
+def test_a_result_is_not_formatted_to_look_for_a_schema_error() -> None:
+    class Result:
+        def __str__(self) -> str:
+            raise AssertionError("a tool result can be large")
+
+    assert not smoke._breaks_output_schema(Result())

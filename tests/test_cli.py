@@ -2786,7 +2786,12 @@ class TestSmokeCliFlow:
 
         assert exc_info.value.code == 4
         fake_run.assert_awaited_once_with(
-            mock_client.session, mock_auditor.audit_data.tools, call_all=False, catalog_complete=True
+            mock_client.session,
+            mock_auditor.audit_data.tools,
+            call_all=False,
+            catalog_complete=True,
+            sample_arguments=None,
+            annotate_error=mock_client.tool_call_error,
         )
         mock_client.cleanup.assert_awaited_once()
 
@@ -2808,7 +2813,12 @@ class TestSmokeCliFlow:
             await async_main()
 
         fake_run.assert_awaited_once_with(
-            mock_client.session, mock_auditor.audit_data.tools, call_all=True, catalog_complete=True
+            mock_client.session,
+            mock_auditor.audit_data.tools,
+            call_all=True,
+            catalog_complete=True,
+            sample_arguments=None,
+            annotate_error=mock_client.tool_call_error,
         )
 
     async def test_without_smoke_the_phase_never_runs(
@@ -3358,6 +3368,34 @@ async def test_smoke_does_not_run_on_a_catalog_recovered_from_the_stateless_life
     run_checks.assert_not_awaited()
     assert report.executed is False
     assert "2026-07-28 stateless lifecycle" in (report.reason or "")
+
+
+class TestSampleArgumentsCli:
+    """[smoke.arguments] from the configuration file to the exit code."""
+
+    async def test_the_configured_call_reaches_the_server(
+        self,
+        monkeypatch: MonkeyPatch,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        caplog: LogCaptureFixture,
+    ) -> None:
+        server = str(Path(__file__).parent / "stdio_smoke_server.py")
+        config = tmp_path / "mcpscore.toml"
+        config.write_text('[smoke.arguments.honest]\nq = "ord_123"\n', encoding="utf-8")
+        argv = ["mcpscore", "--config", str(config), "--smoke", "--json", "--stdio", sys.executable, server]
+        monkeypatch.setattr(sys, "argv", argv)
+
+        with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as exc_info:
+            await async_main()
+
+        # The fixture's other tools fail their own checks, hence exit 4.
+        assert exc_info.value.code == 4
+        checks = json.loads(capsys.readouterr().out)["smoke"]["checks"]
+        (sample,) = [check for check in checks if check["check_id"] == "smoke_sample_arguments"]
+        assert (sample["tool_name"], sample["verdict"]) == ("honest", "pass")
+        assert "ord_123" not in json.dumps(sample)
+        assert "plus the [smoke.arguments] tools honest" in caplog.text
 
 
 class TestFilesystemSmokeCli:

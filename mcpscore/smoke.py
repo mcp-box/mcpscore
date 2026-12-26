@@ -12,6 +12,9 @@ exercised, e.g. an upstream outage must not fail the build):
   ``outputSchema`` is invoked; the result must carry conforming
   ``structuredContent`` (MCP 2025-11-25 Tools §Output Schema: servers MUST
   provide structured results that conform to the schema).
+- **Sample arguments**: a tool given arguments in ``[smoke.arguments.<tool>]``
+  is called once with exactly those, and must answer without an error. The
+  same answer is judged against its ``outputSchema``.
 - **Invalid-argument rejection**: each callable tool is invoked with
   deliberately schema-invalid arguments and must reject them — an
   ``isError`` tool result or a JSON-RPC error are both proper rejections
@@ -22,7 +25,8 @@ exercised, e.g. an upstream outage must not fail the build):
   e.g. ``-32602 Unknown tool``), not executed and not a server crash.
 
 Safety default: only tools annotated ``readOnlyHint: true`` are called;
-``--call-all`` is the explicit second consent for everything else. Argument
+``--call-all`` is the explicit second consent for everything else, and a
+``[smoke.arguments.<tool>]`` table is consent for that one call. Argument
 synthesis is deterministic (defaults / const / examples / enum-first / type
 zero-values — never an LLM), so the same server sees the same calls.
 
@@ -33,6 +37,7 @@ module is used by the CLI only — the web service never invokes tools.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from enum import StrEnum
 import logging
@@ -40,14 +45,17 @@ from typing import TYPE_CHECKING, Any
 
 from mcp.shared.exceptions import MCPError
 from mcp_types import INTERNAL_ERROR as ERROR_INTERNAL, CallToolResult
+from pydantic import ValidationError
 
-from .diagnostics import quoted_preview
+from .diagnostics import quoted_preview, validation_diagnostics
 from .pacing import plus_running_pause
 from .probes import ERROR_INVALID_PARAMS
-from .sdk_errors import CONNECTION_CLOSED_REASON, is_sdk_timeout, is_unanswered, unanswered_reason
+from .sdk_errors import CONNECTION_CLOSED_REASON, NO_ANSWER_REASON, is_sdk_timeout, is_unanswered, unanswered_reason
+from .skills import UnreadAnswerError
+from .throttling import THROTTLED_STATUSES
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from mcp import ClientSession
     from mcp_types import Tool
@@ -65,14 +73,21 @@ tool name, so ``derive_unknown_tool_name`` proves absence against the
 collected catalog instead of trusting implausibility."""
 
 CHECK_STRUCTURED_CONTENT = "smoke_structured_content"
+CHECK_SAMPLE_ARGUMENTS = "smoke_sample_arguments"
 CHECK_INVALID_ARGUMENTS = "smoke_invalid_arguments"
 CHECK_UNKNOWN_TOOL = "smoke_unknown_tool"
 
 BASIS_OUTPUT_SCHEMA = "MCP 2025-11-25 Tools §Output Schema (structured results MUST conform to the declared schema)"
 BASIS_ERROR_HANDLING = "MCP 2025-11-25 Tools §Error Handling (isError tool result or JSON-RPC protocol error)"
+BASIS_SAMPLE_ARGUMENTS = "mcpscore configuration [smoke.arguments] (the call its author expects to work)"
 BASIS_UNKNOWN_TOOL = "MCP 2025-11-25 Tools §Error Handling (unknown tool → protocol error, e.g. -32602)"
 
 _SAFETY_SKIP_REASON = "not called under the safety default (readOnlyHint is not true); pass --call-all to include it"
+
+_SAMPLE_ONLY_SKIP_REASON = (
+    "[smoke.arguments] allows only the call with those arguments (readOnlyHint is not true); "
+    "pass --call-all to also send invalid ones"
+)
 
 _SYNTHESIS_MAX_DEPTH = 4
 """Recursion bound for nested object synthesis. Shallow by design: sample
@@ -170,9 +185,17 @@ class SmokeReport:
         return self._count(SmokeVerdict.SKIP)
 
     @property
+    def catalog_tools(self) -> frozenset[str]:
+        """Names of the server's own tools, each of which gets a structured-content check.
+
+        The checks a configuration names tools for can also carry a name the server does not list.
+        """
+        return frozenset(c.tool_name for c in self.checks if c.check_id == CHECK_STRUCTURED_CONTENT and c.tool_name)
+
+    @property
     def tools_total(self) -> int:
-        """Number of distinct tools the checks looked at."""
-        return len({check.tool_name for check in self.checks if check.tool_name is not None})
+        """Number of distinct tools in the server's catalog."""
+        return len(self.catalog_tools)
 
     @property
     def tools_called(self) -> int:
@@ -415,8 +438,98 @@ def _tool_skip_reason(tool: Tool, *, call_all: bool) -> str | None:
     return _SAFETY_SKIP_REASON
 
 
-async def _check_structured_content(session: ClientSession, tool: Tool, skip_reason: str | None) -> SmokeCheckResult:
-    """Verify a tool honors its declared ``outputSchema`` when actually called."""
+@dataclass(frozen=True)
+class _Answer:
+    """What one ``tools/call`` produced: the SDK's result, or the exception it raised."""
+
+    value: object
+
+
+async def _call_tool(session: ClientSession, tool: Tool, arguments: dict[str, Any]) -> _Answer:
+    """Call *tool* once with *arguments*; an exception becomes the answer, since a check never aborts the run."""
+    try:
+        return _Answer(
+            await session.call_tool(
+                tool.name,
+                arguments,
+                read_timeout_seconds=plus_running_pause(SMOKE_CALL_TIMEOUT_S),
+                allow_input_required=True,
+                allow_claimed=True,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _Answer(exc)
+
+
+def _breaks_output_schema(value: object) -> bool:
+    """Tell the SDK's verdict on a result that breaks the ``outputSchema`` from any other ``RuntimeError``.
+
+    The SDK raises a bare ``RuntimeError`` for it, as a closed transport does, so only the text tells them apart.
+    """
+    if not isinstance(value, RuntimeError):
+        return False
+    text = str(value)
+    return text.startswith(("Invalid structured content", "Invalid schema for tool")) or text.endswith(
+        "has an output schema but did not return structured content"
+    )
+
+
+def _judge_sample_call(tool: Tool, answer: _Answer) -> SmokeCheckResult:
+    """Judge the call made with the arguments the configuration gives for *tool*: any error it answers fails."""
+    observed: dict[str, Any] = {}
+
+    def result(verdict: SmokeVerdict, message: str, **extra: Any) -> SmokeCheckResult:
+        details = {"basis": BASIS_SAMPLE_ARGUMENTS, **observed, **extra}
+        return SmokeCheckResult(CHECK_SAMPLE_ARGUMENTS, verdict, message, tool.name, details)
+
+    value = answer.value
+    if _breaks_output_schema(value):
+        # The tool answered; smoke_structured_content reports what is wrong with the result.
+        return result(SmokeVerdict.PASS, "answered the configured arguments without an error", called=True)
+    if isinstance(value, MCPError):
+        if is_sdk_timeout(value):
+            return result(SmokeVerdict.SKIP, f"tools/call did not answer within {SMOKE_CALL_TIMEOUT_S:.0f}s")
+        if isinstance(value, UnreadAnswerError):
+            return result(SmokeVerdict.SKIP, f"tools/call: {value.message}")
+        if (reason := unanswered_reason(value)) == NO_ANSWER_REASON:
+            return result(SmokeVerdict.FAIL, "answered the configured arguments with something other than JSON-RPC")
+        if reason is not None:
+            return result(SmokeVerdict.SKIP, f"{reason} during tools/call")
+        status = getattr(value, "http_status", None)
+        with_status = {} if status is None else {"http_status": status}
+        if status in THROTTLED_STATUSES:
+            return result(SmokeVerdict.SKIP, f"tools/call was throttled (HTTP {status})", **with_status)
+        return result(
+            SmokeVerdict.FAIL,
+            f"answered JSON-RPC error {value.code} to the configured arguments: {quoted_preview(value.message, 80)}",
+            error_code=value.code,
+            called=True,
+            **with_status,
+        )
+    if isinstance(value, ValidationError):
+        path = validation_diagnostics(value)["issues"][0].get("path", "")
+        where = f" (first problem at {path})" if path else ""
+        return result(
+            SmokeVerdict.FAIL, f"answered the configured arguments with an invalid tool result{where}", called=True
+        )
+    if isinstance(value, Exception):
+        return result(SmokeVerdict.SKIP, f"tools/call raised {type(value).__name__}")
+    observed["called"] = True
+    if not isinstance(value, CallToolResult):
+        return result(SmokeVerdict.SKIP, "tool requested interactive input — not judgeable in an unattended run")
+    observed["response"] = _response_summary(value)
+    if value.is_error:
+        return result(SmokeVerdict.FAIL, "returned an isError tool result for the configured arguments")
+    return result(SmokeVerdict.PASS, "answered the configured arguments without an error")
+
+
+async def _check_structured_content(
+    session: ClientSession, tool: Tool, skip_reason: str | None, sample: _Answer | None = None
+) -> SmokeCheckResult:
+    """Verify a tool honors its declared ``outputSchema`` when actually called.
+
+    ``sample`` is the answer already received for the configured arguments: it is judged instead of calling again.
+    """
     details = {"basis": BASIS_OUTPUT_SCHEMA}
     # `called` is set once the server answered the tools/call at all (result
     # or JSON-RPC error); `response` describes a result. Both feed the CLI's
@@ -426,7 +539,7 @@ async def _check_structured_content(session: ClientSession, tool: Tool, skip_rea
     def result(verdict: SmokeVerdict, message: str, **extra: Any) -> SmokeCheckResult:
         return SmokeCheckResult(CHECK_STRUCTURED_CONTENT, verdict, message, tool.name, {**details, **observed, **extra})
 
-    if skip_reason is not None:
+    if skip_reason is not None and sample is None:
         return result(SmokeVerdict.SKIP, skip_reason)
     # `is None`, not truthiness: an empty {} is a declared, valid schema that
     # anything conforms to, but the spec still requires structuredContent to
@@ -434,46 +547,52 @@ async def _check_structured_content(session: ClientSession, tool: Tool, skip_rea
     if tool.output_schema is None:
         return result(
             SmokeVerdict.SKIP,
-            "no outputSchema declared — the tool was not called for this check; declare an outputSchema "
+            "no outputSchema declared — declare one to have the sample call's result verified against it"
+            if sample is not None
+            else "no outputSchema declared — the tool was not called for this check; declare an outputSchema "
             "to have its result verified",
         )
-    try:
+    answer = sample or await _call_tool(session, tool, synthesize_arguments(tool.input_schema))
+    value = answer.value
+    if _breaks_output_schema(value):
         # The SDK validates a successful result's structuredContent against
         # the declared outputSchema and raises RuntimeError on a violation —
         # the exact failure a schema-compiling client would hit in production.
-        call_result = await session.call_tool(
-            tool.name,
-            synthesize_arguments(tool.input_schema),
-            read_timeout_seconds=plus_running_pause(SMOKE_CALL_TIMEOUT_S),
-            allow_input_required=True,
-            allow_claimed=True,
-        )
-    except RuntimeError as exc:
-        # The SDK's message embeds jsonschema's multi-line validation dump;
+        # Its message embeds jsonschema's multi-line validation dump;
         # its first line carries the diagnosis and the rest is noise in a
         # log line or a JSON report field.
-        first_line = str(exc).partition("\n")[0]
+        first_line = str(value).partition("\n")[0]
         return result(SmokeVerdict.FAIL, f"declared outputSchema is not honored: {first_line}", called=True)
-    except MCPError as exc:
-        answered = not is_sdk_timeout(exc) and not is_unanswered(exc)
+    if sample is not None and (
+        isinstance(value, Exception) or not isinstance(value, CallToolResult) or value.is_error is True
+    ):
+        return result(
+            SmokeVerdict.SKIP,
+            f"the sample call returned no result to verify — see {CHECK_SAMPLE_ARGUMENTS}",
+        )
+    if isinstance(value, MCPError):
+        answered = not is_sdk_timeout(value) and not is_unanswered(value)
         message = (
-            f"tools/call answered JSON-RPC error {exc.code} — the schema could not be exercised "
+            f"tools/call answered JSON-RPC error {value.code} — the schema could not be exercised "
             "(the server may have rejected the synthesized arguments)"
             if answered
             else (
                 f"tools/call did not answer within {SMOKE_CALL_TIMEOUT_S:.0f}s — the schema could not be exercised"
-                if is_sdk_timeout(exc)
-                else f"{unanswered_reason(exc)} during tools/call — the schema could not be exercised"
+                if is_sdk_timeout(value)
+                else f"{unanswered_reason(value)} during tools/call — the schema could not be exercised"
             )
         )
-        return result(SmokeVerdict.SKIP, message, error_code=exc.code, called=answered)
-    except Exception as exc:  # noqa: BLE001 — a smoke check never aborts the run
-        return result(SmokeVerdict.SKIP, f"tools/call raised {type(exc).__name__} — the schema could not be exercised")
+        return result(SmokeVerdict.SKIP, message, error_code=value.code, called=answered)
+    if isinstance(value, Exception):
+        return result(
+            SmokeVerdict.SKIP, f"tools/call raised {type(value).__name__} — the schema could not be exercised"
+        )
     observed["called"] = True
-    if not isinstance(call_result, CallToolResult):
+    if not isinstance(value, CallToolResult):
         return result(SmokeVerdict.SKIP, "tool requested interactive input — not judgeable in an unattended run")
-    observed["response"] = _response_summary(call_result)
-    if call_result.is_error:
+    if sample is None:
+        observed["response"] = _response_summary(value)
+    if value.is_error:
         return result(
             SmokeVerdict.SKIP,
             "tool returned an error result (an upstream outage, or the synthesized arguments were rejected) — "
@@ -541,13 +660,12 @@ async def _check_invalid_arguments(session: ClientSession, tool: Tool, skip_reas
                 error_code=exc.code,
             )
         return result(SmokeVerdict.PASS, f"rejected with JSON-RPC error {exc.code}", error_code=exc.code)
-    except RuntimeError:
-        # The SDK's output-schema validation fired, meaning the server
-        # produced a (broken) success result for schema-invalid input.
-        return result(
-            SmokeVerdict.FAIL, "accepted schema-invalid arguments (returned a result, not a rejection)", called=True
-        )
     except Exception as exc:  # noqa: BLE001 — a smoke check never aborts the run
+        if _breaks_output_schema(exc):
+            # The server produced a (broken) success result for schema-invalid input.
+            return result(
+                SmokeVerdict.FAIL, "accepted schema-invalid arguments (returned a result, not a rejection)", called=True
+            )
         return result(SmokeVerdict.FAIL, f"tools/call with schema-invalid arguments crashed: {type(exc).__name__}")
     if not isinstance(call_result, CallToolResult):
         return result(SmokeVerdict.FAIL, "accepted schema-invalid arguments (requested further input, not a rejection)")
@@ -633,6 +751,8 @@ async def run_smoke_checks(
     *,
     call_all: bool,
     catalog_complete: bool,
+    sample_arguments: Mapping[str, dict[str, Any]] | None = None,
+    annotate_error: Callable[[MCPError, str], MCPError] | None = None,
 ) -> SmokeReport:
     """Run every smoke check sequentially on the audit's established session.
 
@@ -650,14 +770,48 @@ async def run_smoke_checks(
             it; with a missing or incomplete catalog, nonexistence cannot be
             established and the probe could invoke a real, unannotated tool —
             so that check skips instead.
+        sample_arguments: Arguments by tool name, from ``[smoke.arguments]``.
+            Each named tool is called with them once, whatever its annotations.
+        annotate_error: Adds the HTTP status a failed call got, given its
+            error and the tool's name.
 
     """
     report = SmokeReport(executed=True, call_all=call_all)
+    samples = sample_arguments or {}
+    # How many entries of each name are left: a name listed twice is called with its sample only once, and
+    # its answer, which can be large, is kept only until the last entry is judged.
+    entries_left = Counter(tool.name for tool in tools or [])
+    unknown_names = [name for name in samples if name not in entries_left]
+    answers: dict[str, _Answer] = {}
+
+    async def check_tool(tool: Tool) -> None:
+        entries_left[tool.name] -= 1
+        if tool.name in samples and tool.name not in answers:
+            answer = await _call_tool(session, tool, samples[tool.name])
+            if annotate_error is not None and isinstance(answer.value, MCPError):
+                answer = _Answer(annotate_error(answer.value, tool.name))
+            answers[tool.name] = answer
+            report.checks.append(_judge_sample_call(tool, answer))
+        skip_reason = _tool_skip_reason(tool, call_all=call_all)
+        sample = answers.get(tool.name) if entries_left[tool.name] else answers.pop(tool.name, None)
+        report.checks.append(await _check_structured_content(session, tool, skip_reason, sample))
+
+    for tool in tools or []:
+        await check_tool(tool)
+    report.checks.extend(
+        SmokeCheckResult(
+            CHECK_SAMPLE_ARGUMENTS,
+            SmokeVerdict.SKIP,
+            f"{name!r} is named in [smoke.arguments] but is not in the server's tool catalog",
+            name,
+            {"basis": BASIS_SAMPLE_ARGUMENTS},
+        )
+        for name in unknown_names
+    )
     for tool in tools or []:
         skip_reason = _tool_skip_reason(tool, call_all=call_all)
-        report.checks.append(await _check_structured_content(session, tool, skip_reason))
-    for tool in tools or []:
-        skip_reason = _tool_skip_reason(tool, call_all=call_all)
+        if skip_reason is not None and tool.name in samples:
+            skip_reason = _SAMPLE_ONLY_SKIP_REASON
         report.checks.append(await _check_invalid_arguments(session, tool, skip_reason))
     if tools is None or not catalog_complete:
         report.checks.append(

@@ -9,6 +9,8 @@ from unittest.mock import patch
 import zlib
 
 import httpx2
+from mcp.shared.exceptions import MCPError
+from mcp_types import Tool
 import pytest
 
 from mcpscore import mcp_client
@@ -19,6 +21,7 @@ from mcpscore.rules.base import SKIP_REASON_INSUFFICIENT_DATA, AuditData
 from mcpscore.rules.capabilities import CapabilityToolsPresentRule
 from mcpscore.session_reads import SESSION_READ_LIMIT, AnswerOverLimitError, cap_body
 from mcpscore.skills import UNOBSERVED_OUTCOMES, HTTPRefusedCallError, UnreadAnswerError, rpc_error
+from mcpscore.smoke import CHECK_SAMPLE_ARGUMENTS, SmokeVerdict, run_smoke_checks
 from mcpscore.tls import async_client
 
 URL = "https://example.com/mcp"
@@ -431,3 +434,56 @@ async def test_status_recovery_reads_no_body() -> None:
     assert recovered is not None
     assert recovered.status_code == 200
     assert body.sent == 0
+
+
+@pytest.mark.parametrize("status", [429, 500])
+async def test_a_failed_tool_call_reports_its_http_status(status: int) -> None:
+    client, connected = await _connect(
+        _server(lambda body: httpx2.Response(status) if body.get("method") == "tools/call" else None)
+    )
+    try:
+        assert connected
+        assert client.session is not None
+        with pytest.raises(MCPError) as raised:
+            await client.session.call_tool("echo", {"q": "x"})
+
+        annotated = client.tool_call_error(raised.value, "echo")
+
+        assert getattr(annotated, "http_status", None) == status
+        assert client.tool_call_error(raised.value, "echo") is raised.value  # a status is claimed once
+    finally:
+        await client.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        ({"content": "nope"}, "invalid tool result (first problem at /content)"),
+        ({}, "invalid tool result (first problem at /content)"),
+        ([], "something other than JSON-RPC"),
+    ],
+)
+async def test_a_malformed_answer_to_a_sample_call_fails(result: Any, message: str) -> None:
+    def answer(body: dict[str, Any]) -> httpx2.Response | None:
+        if body.get("method") != "tools/call":
+            return None
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    client, connected = await _connect(_server(answer))
+    try:
+        assert connected
+        assert client.session is not None
+        report = await run_smoke_checks(
+            client.session,
+            [Tool(name="writer", input_schema={"type": "object"})],
+            call_all=False,
+            catalog_complete=False,
+            sample_arguments={"writer": {}},
+            annotate_error=client.tool_call_error,
+        )
+    finally:
+        await client.cleanup()
+
+    (sample,) = [check for check in report.checks if check.check_id == CHECK_SAMPLE_ARGUMENTS]
+    assert sample.verdict is SmokeVerdict.FAIL
+    assert message in sample.message
