@@ -12,10 +12,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import anyio
+from mcp import ClientSession
 from mcp.shared.exceptions import MCPError
 from mcp_types import REQUEST_TIMEOUT, CallToolResult, TextContent, Tool, ToolAnnotations
 import pytest
 
+from mcpscore import smoke
 from mcpscore.cli import log_smoke_outcome
 from mcpscore.skills import HTTPRefusedCallError, UnreadAnswerError
 from mcpscore.smoke import (
@@ -464,7 +467,6 @@ class TestInvalidArgumentsCheck:
 
     async def test_synthesis_exception_skips_instead_of_aborting(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Defense in depth: any unexpected synthesis raise becomes a skip verdict."""
-        from mcpscore import smoke
 
         def boom(_schema: object) -> dict[str, Any] | None:
             raise RuntimeError("synthetic boom")
@@ -946,6 +948,18 @@ class TestSampleArguments:
         assert checks[(CHECK_SAMPLE_ARGUMENTS, "reader")].verdict is SmokeVerdict.PASS
         assert checks[(CHECK_STRUCTURED_CONTENT, "reader")].verdict is SmokeVerdict.FAIL
 
+    @pytest.mark.parametrize("output_schema", [None, OUTPUT_SCHEMA])
+    async def test_a_transport_runtime_error_is_not_an_answer(self, output_schema: dict[str, Any] | None) -> None:
+        session = FakeSession({"reader": RuntimeError("Cannot send a request, as the client has been closed.")})
+
+        checks = await self._run(session, read_only_tool(output_schema=output_schema), {"reader": {"q": "x"}})
+
+        sample = checks[(CHECK_SAMPLE_ARGUMENTS, "reader")]
+        assert (sample.verdict, sample.message) == (SmokeVerdict.SKIP, "tools/call raised RuntimeError")
+        assert "called" not in sample.details
+        assert checks[(CHECK_STRUCTURED_CONTENT, "reader")].verdict is SmokeVerdict.SKIP
+        assert "crashed: RuntimeError" in checks[(CHECK_INVALID_ARGUMENTS, "reader")].message
+
     async def test_an_unknown_tool_name_is_reported_and_never_called(self) -> None:
         session = FakeSession()
 
@@ -988,3 +1002,25 @@ class TestSampleArguments:
 
         assert (report.tools_called, report.tools_total) == (1, 1)
         assert "plus the" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("schema", "answer"),
+    [
+        (OUTPUT_SCHEMA, {}),
+        (OUTPUT_SCHEMA, {"structured_content": {"wrong_key": 1}}),
+        ({"$ref": "#/$defs/missing"}, {"structured_content": {}}),
+        ({"type": "no-such-type"}, {"structured_content": {}}),
+    ],
+)
+async def test_the_sdk_words_its_output_schema_errors_as_expected(schema: dict[str, Any], answer: Any) -> None:
+    """The SDK has no type for these errors, so the checks recognize its text."""
+    send, receive = anyio.create_memory_object_stream[Any](1)
+    async with send, receive:
+        session = ClientSession(receive, send)
+        session._tool_output_schemas["reader"] = schema
+
+        with pytest.raises(RuntimeError) as raised:
+            await session.validate_tool_result("reader", CallToolResult(content=[], **answer))
+
+    assert smoke._breaks_output_schema(raised.value)

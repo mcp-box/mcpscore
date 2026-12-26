@@ -459,6 +459,18 @@ async def _call_tool(session: ClientSession, tool: Tool, arguments: dict[str, An
         return _Answer(exc)
 
 
+def _breaks_output_schema(value: object) -> bool:
+    """Tell the SDK's verdict on a result that breaks the ``outputSchema`` from any other ``RuntimeError``.
+
+    The SDK raises a bare ``RuntimeError`` for it, as a closed transport does, so only the text tells them apart.
+    """
+    text = str(value)
+    return isinstance(value, RuntimeError) and (
+        text.startswith(("Invalid structured content", "Invalid schema for tool"))
+        or text.endswith("has an output schema but did not return structured content")
+    )
+
+
 def _judge_sample_call(tool: Tool, answer: _Answer) -> SmokeCheckResult:
     """Judge the call made with the arguments the configuration gives for *tool*: any error it answers fails."""
     observed: dict[str, Any] = {}
@@ -468,8 +480,8 @@ def _judge_sample_call(tool: Tool, answer: _Answer) -> SmokeCheckResult:
         return SmokeCheckResult(CHECK_SAMPLE_ARGUMENTS, verdict, message, tool.name, details)
 
     value = answer.value
-    if isinstance(value, RuntimeError):
-        # The SDK raises it for a result that breaks the outputSchema, which smoke_structured_content reports.
+    if _breaks_output_schema(value):
+        # The tool answered; smoke_structured_content reports what is wrong with the result.
         return result(SmokeVerdict.PASS, "answered the configured arguments without an error", called=True)
     if isinstance(value, MCPError):
         if is_sdk_timeout(value):
@@ -531,7 +543,7 @@ async def _check_structured_content(
         )
     answer = sample or await _call_tool(session, tool, synthesize_arguments(tool.input_schema))
     value = answer.value
-    if isinstance(value, RuntimeError):
+    if _breaks_output_schema(value):
         # The SDK validates a successful result's structuredContent against
         # the declared outputSchema and raises RuntimeError on a violation —
         # the exact failure a schema-compiling client would hit in production.
@@ -637,13 +649,12 @@ async def _check_invalid_arguments(session: ClientSession, tool: Tool, skip_reas
                 error_code=exc.code,
             )
         return result(SmokeVerdict.PASS, f"rejected with JSON-RPC error {exc.code}", error_code=exc.code)
-    except RuntimeError:
-        # The SDK's output-schema validation fired, meaning the server
-        # produced a (broken) success result for schema-invalid input.
-        return result(
-            SmokeVerdict.FAIL, "accepted schema-invalid arguments (returned a result, not a rejection)", called=True
-        )
     except Exception as exc:  # noqa: BLE001 — a smoke check never aborts the run
+        if _breaks_output_schema(exc):
+            # The server produced a (broken) success result for schema-invalid input.
+            return result(
+                SmokeVerdict.FAIL, "accepted schema-invalid arguments (returned a result, not a rejection)", called=True
+            )
         return result(SmokeVerdict.FAIL, f"tools/call with schema-invalid arguments crashed: {type(exc).__name__}")
     if not isinstance(call_result, CallToolResult):
         return result(SmokeVerdict.FAIL, "accepted schema-invalid arguments (requested further input, not a rejection)")
