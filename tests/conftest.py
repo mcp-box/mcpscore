@@ -1,5 +1,7 @@
+from collections.abc import Iterator
 import dataclasses
 from dataclasses import dataclass
+import logging
 from types import MappingProxyType
 from typing import Any
 
@@ -86,6 +88,18 @@ def as_dict(obj: Any) -> dict[str, Any] | dict | MappingProxyType[str, Any] | di
 
     # Fallback for edge cases
     return {}
+
+
+@pytest.fixture
+def restore_logging() -> Iterator[None]:
+    """Undo what ``configure_logging`` changes, for tests that call it."""
+    from mcpscore.cli import _SSE_TRACEBACK_FILTER
+
+    levels = {name: logging.getLogger(name).level for name in ("mcpscore", "httpx2", "httpcore2")}
+    yield
+    for name, level in levels.items():
+        logging.getLogger(name).setLevel(level)
+    logging.getLogger("mcp.client.sse").removeFilter(_SSE_TRACEBACK_FILTER)
 
 
 @pytest.fixture(autouse=True)

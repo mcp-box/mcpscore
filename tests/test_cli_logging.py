@@ -1,6 +1,5 @@
 """Tests for CLI stderr: quiet by default, full detail under --verbose."""
 
-from collections.abc import Iterator
 import logging
 import re
 from typing import Any
@@ -11,7 +10,7 @@ from mcp import StdioServerParameters
 from mcp.client.sse import sse_client
 import pytest
 
-from mcpscore.cli import _SSE_TRACEBACK_FILTER, build_parser, configure_logging
+from mcpscore.cli import build_parser, configure_logging
 from mcpscore.enums import MCPTransportType
 from mcpscore.mcp_client import MCPClient
 from mcpscore.probes import (
@@ -27,16 +26,8 @@ from mcpscore.probes import (
 )
 
 URL = "https://example.com/mcp"
-_LOGGERS = ("mcpscore", "httpx2", "httpcore2")
 
-
-@pytest.fixture(autouse=True)
-def _restore_logger_levels() -> Iterator[None]:
-    levels = {name: logging.getLogger(name).level for name in _LOGGERS}
-    yield
-    for name, level in levels.items():
-        logging.getLogger(name).setLevel(level)
-    logging.getLogger("mcp.client.sse").removeFilter(_SSE_TRACEBACK_FILTER)
+pytestmark = pytest.mark.usefixtures("restore_logging")
 
 
 class TestFailureCause:

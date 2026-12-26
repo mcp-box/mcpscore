@@ -3,7 +3,6 @@
 import asyncio
 from collections.abc import AsyncIterator, Callable
 import json
-import logging
 from typing import Any
 from unittest.mock import patch
 
@@ -11,7 +10,7 @@ import httpx2
 import pytest
 
 from mcpscore import mcp_client
-from mcpscore.cli import _SSE_TRACEBACK_FILTER, configure_logging
+from mcpscore.cli import configure_logging
 from mcpscore.enums import MCPTransportType
 from mcpscore.mcp_client import MCPClient
 from mcpscore.tls import async_client
@@ -106,6 +105,7 @@ def _assert_bounded(bodies: list[_UnendedEvent]) -> None:
     assert 0 < max(body.sent for body in bodies) < READ_BOUND, [body.sent for body in bodies]
 
 
+@pytest.mark.usefixtures("restore_logging")
 async def test_legacy_sse_stream_stops_at_the_event_limit(caplog: pytest.LogCaptureFixture) -> None:
     body = _UnendedEvent(b"event: endpoint\ndata: /messages?session_id=s1\n\n")
 
@@ -113,10 +113,7 @@ async def test_legacy_sse_stream_stops_at_the_event_limit(caplog: pytest.LogCapt
         return _event_stream(body) if request.method == "GET" else httpx2.Response(202)
 
     configure_logging()
-    try:
-        client, connected = await _connect(handler, MCPTransportType.SSE)
-    finally:
-        logging.getLogger("mcp.client.sse").removeFilter(_SSE_TRACEBACK_FILTER)
+    client, connected = await _connect(handler, MCPTransportType.SSE)
     try:
         assert not connected
         _assert_bounded([body])
