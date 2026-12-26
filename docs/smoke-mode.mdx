@@ -287,8 +287,9 @@ mcpscore --smoke --stdio uv run server.py
   pass smoke_structured_content [get_order]: structuredContent conforms to the declared outputSchema
 ```
 
-The tool was called once, and that answer was checked twice: it isn't an
-error, and it matches the output schema. If the order goes missing or the
+mcpscore made your call once and checked the answer twice: it isn't an error,
+and it matches the output schema. `get_order` is read-only, so it also still
+gets the separate `smoke_invalid_arguments` call. If the order goes missing or the
 handler breaks, the build fails with exit code `4`:
 
 ```text
@@ -302,8 +303,10 @@ handler breaks, the build fails with exit code `4`:
   limit (HTTP 408, 429 or 503) still skips.
 - **Listing a tool is consent to call it with those arguments**, even a write
   tool without `readOnlyHint: true`. The call really happens on every run, so
-  use test data. Such a tool isn't sent invalid arguments unless you add
-  `--call-all`.
+  use test data.
+- **Your arguments don't replace the invalid-arguments check.** A tool with
+  `readOnlyHint: true` is still called a second time with arguments that break
+  its schema. A write tool isn't, unless you add `--call-all`.
 - **A tool without an `outputSchema` is called too**, to check that it answers
   without an error.
 - **A tool that takes no arguments** gets an empty table:
