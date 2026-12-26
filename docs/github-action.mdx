@@ -398,7 +398,7 @@ mcpscore on PyPI. For reproducible runs, pin the action to a commit and
 - uses: mcp-box/mcpscore-action@<commit-sha>  # v1.x.y
   with:
     target: https://your-server.example/mcp
-    version: "1.38.0"
+    version: "1.39.0"
     min-score: 80
 ```
 
@@ -412,7 +412,7 @@ mcpscore on PyPI. For reproducible runs, pin the action to a commit and
 | `fail-on` | no gate | Fail the job when any failed rule counted in the score is at or above this severity: `critical`, `high`, `medium` or `low`. Needs mcpscore 1.35.0 or later |
 | `comment` | `true` | Post or update the report comment on the pull request |
 | `args` | none | Extra arguments passed to the mcpscore CLI, split on whitespace. Write each as one token, for example `--header=X-Api-Key:$KEY` |
-| `version` | latest | mcpscore release to run, for example `1.38.0` |
+| `version` | latest | mcpscore release to run, for example `1.39.0` |
 | `report-path` | `mcpscore-report.json` | Where the JSON report is written |
 | `sarif-path` | off | Also write the failed rules as SARIF 2.1.0 to this path, for `upload-sarif`. Needs mcpscore 1.14.0 or later |
 | `junit-path` | off | Also write every rule as a JUnit XML test case to this path. Its own file, not `report-path` or `sarif-path`. Needs mcpscore 1.35.0 or later |
