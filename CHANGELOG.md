@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.39.0] - 2026-12-26
+
+Smoke mode can now call your tools with arguments you write down, so tools
+that need a real ID or path are checked instead of skipped. Servers that
+refuse a listing until you sign in no longer lose points for it, so their
+scores can move. If the refused listing is `tools/list`, the audit is now
+partial and `--fail-under` fails until you pass a credential. Other scores
+are unchanged.
+
 ### Added
 
 - **Give smoke mode real arguments for your tools.** A tool that needs an
@@ -36,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   startup and changed a private `truststore` attribute on macOS and Windows.
   It now uses only their public API, and requires `truststore` 0.10.5 or
   later, which serializes TLS handshakes itself.
+
+### Changed
+
+- Dependencies refreshed: sse-starlette 4.0.2. The `mcp==2.4.0` pin is
+  unchanged.
 
 ## [1.38.0] - 2026-12-24
 
@@ -2968,7 +2982,8 @@ declared is graded.
 - Transport rule: SSE transport support detection.
 - Tools rules: unique names and valid name format checks.
 
-[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.38.0...HEAD
+[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.39.0...HEAD
+[1.39.0]: https://github.com/mcp-box/mcpscore/compare/v1.38.0...v1.39.0
 [1.38.0]: https://github.com/mcp-box/mcpscore/compare/v1.37.0...v1.38.0
 [1.37.0]: https://github.com/mcp-box/mcpscore/compare/v1.36.0...v1.37.0
 [1.36.0]: https://github.com/mcp-box/mcpscore/compare/v1.35.0...v1.36.0
