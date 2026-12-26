@@ -9,8 +9,10 @@ in test_smoke_stdio_e2e.py against a fixture server.
 
 from __future__ import annotations
 
+import gc
 import logging
 from typing import Any
+import weakref
 
 import anyio
 from mcp import ClientSession
@@ -986,6 +988,31 @@ class TestSampleArguments:
         assert len([c for c in report.checks if c.check_id == CHECK_SAMPLE_ARGUMENTS]) == 1
         structured = [c.verdict for c in report.checks if c.check_id == CHECK_STRUCTURED_CONTENT]
         assert structured == [SmokeVerdict.PASS, SmokeVerdict.PASS]
+
+    async def test_an_answer_is_released_once_its_tool_is_judged(self) -> None:
+        first: list[weakref.ref[CallToolResult]] = []
+        alive: list[bool] = []
+
+        class Session(FakeSession):
+            async def call_tool(self, name: str, arguments: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+                if name == "second" and arguments == {"q": "x"}:
+                    gc.collect()
+                    alive.append(first[0]() is not None)
+                result = _text_result("ok")
+                if name == "first" and not first:
+                    first.append(weakref.ref(result))
+                return result
+
+        tools = [read_only_tool("first"), read_only_tool("second")]
+        await run_smoke_checks(
+            Session(),  # type: ignore[arg-type]
+            tools,
+            call_all=False,
+            catalog_complete=True,
+            sample_arguments={"first": {"q": "x"}, "second": {"q": "x"}},
+        )
+
+        assert alive == [False]
 
     async def test_a_misspelled_name_does_not_count_as_a_tool(self, caplog: pytest.LogCaptureFixture) -> None:
         report = await run_smoke_checks(

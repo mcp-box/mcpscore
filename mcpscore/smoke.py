@@ -37,6 +37,7 @@ module is used by the CLI only — the web service never invokes tools.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from enum import StrEnum
 import logging
@@ -768,9 +769,14 @@ async def run_smoke_checks(
     """
     report = SmokeReport(executed=True, call_all=call_all)
     samples = sample_arguments or {}
-    # Answers by tool name, so a name listed twice in the catalog is still called with its sample only once.
+    # How many entries of each name are left: a name listed twice is called with its sample only once, and
+    # its answer, which can be large, is kept only until the last entry is judged.
+    entries_left = Counter(tool.name for tool in tools or [])
+    unknown_names = [name for name in samples if name not in entries_left]
     answers: dict[str, _Answer] = {}
-    for tool in tools or []:
+
+    async def check_tool(tool: Tool) -> None:
+        entries_left[tool.name] -= 1
         if tool.name in samples and tool.name not in answers:
             answer = await _call_tool(session, tool, samples[tool.name])
             if annotate_error is not None and isinstance(answer.value, MCPError):
@@ -778,7 +784,11 @@ async def run_smoke_checks(
             answers[tool.name] = answer
             report.checks.append(_judge_sample_call(tool, answer))
         skip_reason = _tool_skip_reason(tool, call_all=call_all)
-        report.checks.append(await _check_structured_content(session, tool, skip_reason, answers.get(tool.name)))
+        sample = answers.get(tool.name) if entries_left[tool.name] else answers.pop(tool.name, None)
+        report.checks.append(await _check_structured_content(session, tool, skip_reason, sample))
+
+    for tool in tools or []:
+        await check_tool(tool)
     report.checks.extend(
         SmokeCheckResult(
             CHECK_SAMPLE_ARGUMENTS,
@@ -787,8 +797,7 @@ async def run_smoke_checks(
             name,
             {"basis": BASIS_SAMPLE_ARGUMENTS},
         )
-        for name in samples
-        if name not in answers
+        for name in unknown_names
     )
     for tool in tools or []:
         skip_reason = _tool_skip_reason(tool, call_all=call_all)
