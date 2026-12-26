@@ -464,10 +464,11 @@ def _breaks_output_schema(value: object) -> bool:
 
     The SDK raises a bare ``RuntimeError`` for it, as a closed transport does, so only the text tells them apart.
     """
+    if not isinstance(value, RuntimeError):
+        return False
     text = str(value)
-    return isinstance(value, RuntimeError) and (
-        text.startswith(("Invalid structured content", "Invalid schema for tool"))
-        or text.endswith("has an output schema but did not return structured content")
+    return text.startswith(("Invalid structured content", "Invalid schema for tool")) or text.endswith(
+        "has an output schema but did not return structured content"
     )
 
 

@@ -1024,3 +1024,11 @@ async def test_the_sdk_words_its_output_schema_errors_as_expected(schema: dict[s
             await session.validate_tool_result("reader", CallToolResult(content=[], **answer))
 
     assert smoke._breaks_output_schema(raised.value)
+
+
+def test_a_result_is_not_formatted_to_look_for_a_schema_error() -> None:
+    class Result:
+        def __str__(self) -> str:
+            raise AssertionError("a tool result can be large")
+
+    assert not smoke._breaks_output_schema(Result())
