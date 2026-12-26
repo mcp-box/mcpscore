@@ -298,9 +298,9 @@ handler breaks, the build fails with exit code `4`:
 ```
 
 - **An error fails here, where a guessed call would skip.** You said the call
-  works, so an error result or a JSON-RPC error fails the check, even when a
-  service behind your tool caused it. A timeout, a lost connection or a rate
-  limit (HTTP 408, 429 or 503) still skips.
+  works, so an error result, a JSON-RPC error or a malformed answer fails the
+  check, even when a service behind your tool caused it. A timeout, a lost
+  connection or a rate limit (HTTP 408, 429 or 503) still skips.
 - **Listing a tool is consent to call it with those arguments**, even a write
   tool without `readOnlyHint: true`. The call really happens on every run, so
   use test data.

@@ -45,11 +45,12 @@ from typing import TYPE_CHECKING, Any
 
 from mcp.shared.exceptions import MCPError
 from mcp_types import INTERNAL_ERROR as ERROR_INTERNAL, CallToolResult
+from pydantic import ValidationError
 
-from .diagnostics import quoted_preview
+from .diagnostics import quoted_preview, validation_diagnostics
 from .pacing import plus_running_pause
 from .probes import ERROR_INVALID_PARAMS
-from .sdk_errors import CONNECTION_CLOSED_REASON, is_sdk_timeout, is_unanswered, unanswered_reason
+from .sdk_errors import CONNECTION_CLOSED_REASON, NO_ANSWER_REASON, is_sdk_timeout, is_unanswered, unanswered_reason
 from .skills import UnreadAnswerError
 from .throttling import THROTTLED_STATUSES
 
@@ -490,7 +491,9 @@ def _judge_sample_call(tool: Tool, answer: _Answer) -> SmokeCheckResult:
             return result(SmokeVerdict.SKIP, f"tools/call did not answer within {SMOKE_CALL_TIMEOUT_S:.0f}s")
         if isinstance(value, UnreadAnswerError):
             return result(SmokeVerdict.SKIP, f"tools/call: {value.message}")
-        if (reason := unanswered_reason(value)) is not None:
+        if (reason := unanswered_reason(value)) == NO_ANSWER_REASON:
+            return result(SmokeVerdict.FAIL, "answered the configured arguments with something other than JSON-RPC")
+        if reason is not None:
             return result(SmokeVerdict.SKIP, f"{reason} during tools/call")
         status = getattr(value, "http_status", None)
         with_status = {} if status is None else {"http_status": status}
@@ -502,6 +505,12 @@ def _judge_sample_call(tool: Tool, answer: _Answer) -> SmokeCheckResult:
             error_code=value.code,
             called=True,
             **with_status,
+        )
+    if isinstance(value, ValidationError):
+        path = validation_diagnostics(value)["issues"][0].get("path", "")
+        where = f" (first problem at {path})" if path else ""
+        return result(
+            SmokeVerdict.FAIL, f"answered the configured arguments with an invalid tool result{where}", called=True
         )
     if isinstance(value, Exception):
         return result(SmokeVerdict.SKIP, f"tools/call raised {type(value).__name__}")
