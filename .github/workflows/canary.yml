@@ -28,7 +28,9 @@ jobs:
           python-version: "3.13"
       - name: Upgrade to newest resolvable dependencies
         run: uv sync --all-groups --upgrade
+      # Like CI: pyright reports platform-specific code as unreachable or redundant on Windows.
       - run: uv run pyright mcpscore/
+        if: matrix.os == 'ubuntu-latest'
       - run: uv run pytest -q
 
   zizmor-latest:
