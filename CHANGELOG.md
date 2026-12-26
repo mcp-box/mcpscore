@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The MCP Python SDK is upgraded to `mcp` 2.4.1 (from 2.4.0). Scores are
+  unchanged.
+
 ## [1.39.0] - 2026-12-26
 
 Smoke mode can now call your tools with arguments you write down, so tools
