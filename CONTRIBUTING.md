@@ -27,9 +27,9 @@ make test-npm       # npm wrapper tests (Node.js; no npm install needed)
 make all            # Everything CI runs
 ```
 
-`make all` must pass before a PR — CI runs the same checks on Linux, macOS,
-and Windows against Python 3.11–3.13. Wrapper tests run on Node.js 22, the
-minimum supported version, across all three operating systems.
+`make all` must pass before a PR — CI runs the same checks on Linux and
+Windows against Python 3.11–3.15, and on macOS against Python 3.13. Wrapper
+tests run on Node.js 22, the minimum supported version, on Linux and Windows.
 
 ## Adding an audit rule
 

@@ -29,7 +29,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # No macOS job: the tests simulate each platform.
+        os: [ubuntu-latest, windows-latest]
         # The declared minimum major version (engines.node in npm/package.json).
         node-version: ["22.23.4"]
     steps:
@@ -79,8 +80,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        # One macOS job: GitHub's Mac runners are scarce, and a job that gets none
+        # fails the run. macOS stays covered because tls.py uses its trust store.
+        include:
+          - os: macos-latest
+            python-version: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
