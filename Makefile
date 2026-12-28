@@ -27,13 +27,16 @@ lint: precommit ## Lint code (no auto-fix): CI's hooks, then the working tree
 typecheck: ## Type check with pyright
 	uv run pyright mcpscore/ scripts/
 
+# Four workers. CI and a plain `uv run pytest` run one test at a time.
+PARALLEL = -n 4
+
 .PHONY: test
 test: ## Run tests
-	uv run pytest -v
+	uv run pytest -v $(PARALLEL)
 
 .PHONY: testcov
 testcov: ## Run tests with coverage report
-	uv run pytest --cov --cov-report=html --cov-report=term-missing
+	uv run pytest $(PARALLEL) --cov --cov-report=html --cov-report=term-missing
 	@echo "Coverage report: htmlcov/index.html"
 
 .PHONY: docs-rules
