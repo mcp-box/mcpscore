@@ -14,5 +14,6 @@ def pytest_runtest_teardown(item: pytest.Item) -> Generator[None]:
     if plugin is not None and timeout > 0:
         # pytest's own copy of stderr: the real one is captured during a test.
         stderr = item.config.stash[plugin.fault_handler_stderr_fd_key]
-        faulthandler.dump_traceback_later(timeout, file=stderr, exit=True)
+        exits = item.config.getini("faulthandler_exit_on_timeout")
+        faulthandler.dump_traceback_later(timeout, file=stderr, exit=exits)
     return (yield)
