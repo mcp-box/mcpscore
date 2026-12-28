@@ -106,6 +106,7 @@ dev = [
     # it the format checker is present and silently skips URI formats.
     "rfc3986-validator>=0.1.1",
     "xmlschema>=4",
+    "pytest-xdist>=3.8.0",
 ]
 
 [tool.pyright]
@@ -136,8 +137,8 @@ reportPrivateImportUsage = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--strict-config", "--strict-markers"]
-# A test stuck for 60 seconds ends the run. Its file is the last one printed;
-# run pytest with -v to see which test it was.
+# A test stuck for 60 seconds ends the run; `pytest -v` shows which one it was.
+# With `-n` (`make test`), only that test fails, and the summary names it.
 faulthandler_timeout = 60
 faulthandler_exit_on_timeout = true
 asyncio_mode = "auto"
