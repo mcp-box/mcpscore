@@ -9,6 +9,8 @@ import pytest
 
 from mcpscore import pacing
 
+from .hang_guard import pytest_runtest_teardown  # noqa: F401 - pytest finds the hook here
+
 
 @dataclass
 class FakeToolsCaps:
