@@ -136,6 +136,10 @@ reportPrivateImportUsage = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--strict-config", "--strict-markers"]
+# A test stuck for 60 seconds ends the run. Its file is the last one printed;
+# run pytest with -v to see which test it was.
+faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 # Warnings are errors: an upstream deprecation must be handled when it appears,
