@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+mcpscore now tells you how much of an agent's context your tool list takes.
+Two new LOW recommendations count in the score, so scores can move: each adds
+a point to the maximum, and to the score when the server passes.
+
+### Added
+
+- **See what your tool list costs an agent.** The report names the size of
+  the tool list in estimated tokens and its five heaviest tools, in one CLI
+  line and the new `catalog_cost` field. It counts what a model is given: tool
+  names, descriptions and input schemas. These facts are not scored.
+- **Two recommendations for long tool lists**, in the `client-compat` group,
+  both LOW: `client_catalog_size` fails above 40,000 characters (about 10,000
+  tokens), and `client_tool_count` fails above 20 tools. They follow advice
+  from Anthropic and OpenAI and are not MCP requirements. Turn them off in
+  `mcpscore.toml`.
+
 ### Changed
 
 - The MCP Python SDK is upgraded to `mcp` 2.4.1 (from 2.4.0). Scores are

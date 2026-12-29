@@ -1,6 +1,6 @@
 """Client-compatibility rules: documented limits that popular MCP clients put on a server's catalog.
 
-These are client vendors' limits, not MCP requirements, so each ``basis`` names the vendor and the page. The
+These are client vendors' limits and advice, not MCP requirements, so each ``basis`` names the vendor and the page. The
 vendors change them; re-read the page before changing a threshold.
 """
 
@@ -12,6 +12,7 @@ from typing import Any
 from mcp_types import Tool
 
 from mcpscore.apps import pointer, tool_meta
+from mcpscore.catalog_cost import CHARS_PER_TOKEN, estimated_tokens, tool_chars
 
 from .base import (
     SKIP_REASON_INSUFFICIENT_DATA,
@@ -33,10 +34,16 @@ CLAUDE_CODE_DOCS = "https://code.claude.com/docs/en/mcp"
 CLAUDE_CONNECTOR_DOCS = "https://claude.com/docs/connectors/building/review-criteria"
 OPENAI_GUIDELINES = "https://developers.openai.com/plugins/plugin-guidelines"
 OPENAI_REFERENCE = "https://developers.openai.com/plugins/reference"
+OPENAI_FUNCTION_DOCS = "https://developers.openai.com/api/docs/guides/function-calling"
+CLAUDE_TOOL_SEARCH_DOCS = "https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool"
 
 MAX_TOOL_NAME_CHARS = 64
 MAX_TEXT_CHARS = 4096
 """Claude Code's limit for server instructions and for the description of a tool it loads upfront."""
+
+MAX_CATALOG_TOKENS = 10_000
+MAX_CATALOG_CHARS = MAX_CATALOG_TOKENS * CHARS_PER_TOKEN
+MAX_TOOLS = 20
 
 OPENAI_TEMPLATE_KEY = "openai/outputTemplate"
 
@@ -59,8 +66,8 @@ def _has_hint(tool: Tool, hints: Iterable[str]) -> bool:
     return any(getattr(tool.annotations, hint, None) is not None for hint in hints)
 
 
-class ClientCompatToolsRule(ToolsBaseRule):
-    """Base for client limits judged on each tool of a complete ``tools/list``."""
+class ClientCompatCatalogRule(ToolsBaseRule):
+    """Base for client limits judged on a complete ``tools/list``."""
 
     group_name = CLIENT_COMPAT_GROUP
     group_order = CLIENT_COMPAT_ORDER
@@ -68,6 +75,16 @@ class ClientCompatToolsRule(ToolsBaseRule):
     @property
     def severity(self) -> RuleSeverity:
         return RuleSeverity.LOW
+
+    def skip_reason(self, audit_data: AuditData) -> str | None:
+        """Skip a listing whose pages were not all read."""
+        if reason := super().skip_reason(audit_data):
+            return reason
+        return SKIP_REASON_INSUFFICIENT_DATA if "tools" in audit_data.incomplete_listings else None
+
+
+class ClientCompatToolsRule(ClientCompatCatalogRule):
+    """Base for client limits judged on each tool."""
 
     @abstractmethod
     def _in_scope(self, tool: Tool) -> bool:
@@ -90,8 +107,6 @@ class ClientCompatToolsRule(ToolsBaseRule):
         """Skip a partial listing, and a catalog where no tool has anything to judge."""
         if reason := super().skip_reason(audit_data):
             return reason
-        if "tools" in audit_data.incomplete_listings:
-            return SKIP_REASON_INSUFFICIENT_DATA
         if not any(self._in_scope(tool) for tool in audit_data.tools or []):
             return SKIP_REASON_NOT_APPLICABLE
         return None
@@ -356,4 +371,76 @@ class ClientOpenAITemplateOnlyRule(ClientCompatToolsRule):
         return (
             'Add _meta.ui.resourceUri with the same ui:// URI as _meta["openai/outputTemplate"] to each reported '
             "tool. You can keep the OpenAI key next to it."
+        )
+
+
+@register_rule
+class ClientCatalogSizeRule(ClientCompatCatalogRule):
+    """Low check: Anthropic suggests loading tools on demand once their definitions pass 10,000 tokens."""
+
+    rule_id = "client_catalog_size"
+    basis = f"Claude API documentation, Tool search tool §When to use tool search ({CLAUDE_TOOL_SEARCH_DOCS})"
+    rule_order = 7
+
+    @property
+    def rule_name(self) -> str:
+        return f"Clients - Tool list within about {MAX_CATALOG_TOKENS:,} tokens"
+
+    def _check_tools(self, tools: list[Tool]) -> RuleResult:
+        sizes = [tool_chars(tool) for tool in tools]
+        total = sum(sizes)
+        passed = total <= MAX_CATALOG_CHARS
+        heaviest = sorted(range(len(tools)), key=lambda index: -sizes[index])
+        size = f"about {estimated_tokens(total):,} tokens ({total:,} characters)"
+        return catalog_result(
+            rule_name=self.rule_name,
+            severity=self.severity,
+            passed=passed,
+            message=f"✅ The tool list takes {size}"
+            if passed
+            else f"❌ The tool list takes {size} in a client that loads all tools upfront; "
+            f"the suggested maximum is {MAX_CATALOG_CHARS:,} characters",
+            details={"model_visible_chars": total, "estimated_tokens": estimated_tokens(total)},
+            suggested_fix=(
+                "Remove or merge tools agents rarely need, then shorten the heaviest descriptions and input schemas "
+                "(listed first here). Keep the details an agent needs to pick and call a tool."
+            ),
+            issues=(
+                field_issue("tool", index, "", "large_tool_list", f"at most {MAX_CATALOG_CHARS} characters in total")
+                for index in heaviest
+            ),
+            recommendation=True,
+        )
+
+
+@register_rule
+class ClientToolCountRule(ClientCompatCatalogRule):
+    """Low check: OpenAI suggests that a model starts a turn with about 20 functions at most."""
+
+    rule_id = "client_tool_count"
+    basis = f"OpenAI function calling guide §Best practices for defining functions ({OPENAI_FUNCTION_DOCS})"
+    rule_order = 8
+
+    @property
+    def rule_name(self) -> str:
+        return f"Clients - At most {MAX_TOOLS} tools"
+
+    def _check_tools(self, tools: list[Tool]) -> RuleResult:
+        passed = len(tools) <= MAX_TOOLS
+        listed = f"{len(tools):,} {'tool' if len(tools) == 1 else 'tools'}"
+        return catalog_result(
+            rule_name=self.rule_name,
+            severity=self.severity,
+            passed=passed,
+            message=f"✅ The server lists {listed}"
+            if passed
+            else f"❌ The server lists {listed}; the suggested maximum is {MAX_TOOLS}, "
+            "because models pick the right tool less often from a long list",
+            details={"tools_total": len(tools)},
+            suggested_fix=(
+                "Merge tools that serve one task and remove those agents rarely need, or let users choose which "
+                "groups of tools the server lists."
+            ),
+            issues=[field_issue("server", None, "/tools", "too_many_tools", f"at most {MAX_TOOLS} tools")],
+            recommendation=True,
         )

@@ -61,10 +61,12 @@ from .catalog_stability import (
 )
 from .client_compat import (
     CLIENT_COMPAT_GROUP,
+    ClientCatalogSizeRule,
     ClientInputPropertyNamesRule,
     ClientInstructionsLengthRule,
     ClientOpenAIHintsExplicitRule,
     ClientOpenAITemplateOnlyRule,
+    ClientToolCountRule,
     ClientToolDescriptionsLengthRule,
     ClientToolNamesLengthRule,
 )
@@ -245,10 +247,12 @@ __all__ = (
     "CatalogHiddenUnicodeRule",
     "CatalogNoEmbeddedSecretsRule",
     "CatalogPromptInjectionPhrasingRule",
+    "ClientCatalogSizeRule",
     "ClientInputPropertyNamesRule",
     "ClientInstructionsLengthRule",
     "ClientOpenAIHintsExplicitRule",
     "ClientOpenAITemplateOnlyRule",
+    "ClientToolCountRule",
     "ClientToolDescriptionsLengthRule",
     "ClientToolNamesLengthRule",
     "DeprecatedFeaturesReadinessRule",
