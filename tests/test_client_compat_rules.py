@@ -170,10 +170,10 @@ def sized(chars: int) -> Tool:
 
 @pytest.mark.parametrize(("extra", "passed"), [(0, True), (1, False)])
 def test_catalog_size_limit_is_the_total(extra, passed):
-    result = judge(SIZE, data(sized(15_000), sized(25_000 + extra)))
+    result = judge(SIZE, data(sized(10_000), sized(15_000 + extra)))
     assert result.passed is passed
-    assert result.details["model_visible_chars"] == 40_000 + extra
-    assert result.details["estimated_tokens"] == 10_000
+    assert result.details["model_visible_chars"] == 25_000 + extra
+    assert result.details["estimated_tokens"] == {"low": 5_800, "high": 9_600}
 
 
 def test_catalog_size_lists_the_heaviest_tool_first():
@@ -202,7 +202,7 @@ def failure_cases() -> list[tuple[str, AuditData, str, str]]:
         (INSTRUCTIONS, data(instructions="x" * 4097), "/instructions", "4096 characters or fewer"),
         (HINTS, data(tool(annotations={"readOnlyHint": True})), "/annotations/destructiveHint", "openWorldHint"),
         (TEMPLATE, data(tool(_meta={"openai/outputTemplate": URI})), "/_meta/ui/resourceUri", "_meta.ui.resourceUri"),
-        (SIZE, data(sized(40_001)), "", "Remove or merge tools"),
+        (SIZE, data(sized(25_001)), "", "Remove or merge tools"),
         (COUNT, data(*[tool(f"t{n}") for n in range(21)]), "/tools", "Merge tools that serve one task"),
     ]
 

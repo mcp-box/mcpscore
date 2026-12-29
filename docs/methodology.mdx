@@ -232,7 +232,7 @@ disappears from Claude Code.
 | Tool descriptions and server instructions are 4,096 characters or fewer. Claude Code cuts longer instructions, and longer descriptions of tools it loads upfront. For tools it finds through tool search it keeps up to 16,384 characters, but searches only the first 4,096 ([Claude Code](https://code.claude.com/docs/en/mcp#tool-search-for-mcp-server-authors)) | `client_tool_descriptions_length`, `client_instructions_length` (LOW) |
 | A tool with behavior hints sets `readOnlyHint`, `destructiveHint` and `openWorldHint` explicitly ([OpenAI plugin guidelines](https://developers.openai.com/plugins/plugin-guidelines), 6.3). A tool with no hints is left to `tools_annotations_present` | `client_openai_hints_explicit` (LOW) |
 | A tool that sets ChatGPT's `_meta["openai/outputTemplate"]` also sets the standard `_meta.ui.resourceUri`, so other MCP Apps clients find its UI ([OpenAI plugin reference](https://developers.openai.com/plugins/reference)). The older `_meta["ui/resourceUri"]` counts too | `client_openai_template_only` (LOW) |
-| The tool list is 40,000 characters or fewer, about 10,000 tokens. Anthropic suggests loading tools on demand above that size ([tool search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool)) | `client_catalog_size` (LOW) |
+| The tool list is 25,000 characters or fewer, about 10,000 tokens on current Claude models. Anthropic suggests loading tools on demand above 10,000 tokens ([tool search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool)) | `client_catalog_size` (LOW) |
 | The server lists 20 tools or fewer. OpenAI suggests fewer than 20 at the start of a turn, as "a soft suggestion" ([function calling](https://developers.openai.com/api/docs/guides/function-calling)) | `client_tool_count` (LOW) |
 
 The last two rules apply advice written for people who build agents. Nothing
@@ -242,9 +242,13 @@ the most in clients that send every tool with each request.
 
 The size counts what a model is given: each tool's `name`, `description` and
 `inputSchema`, as compact JSON. `outputSchema`, `annotations` and `_meta` are
-left out, so adding them never costs you this check. Tokens are estimated as
-characters divided by 4. Real counts depend on the model, and are higher for
-languages such as Chinese and Japanese. The
+left out, so adding them never costs you this check.
+
+The same list is a different number of tokens on each model, so the report
+gives characters first and tokens as a range. In a sample of public tool lists,
+current Claude models typically counted one token per 2.6 characters, and
+OpenAI's `o200k_base` tokenizer one per 4.3. Single lists differ, and text in
+languages such as Chinese and Japanese takes more tokens. The
 [State of MCP 2026](https://mcpscore.dev/blog/state-of-mcp-2026) report counted
 whole tool definitions, so its sizes are larger.
 

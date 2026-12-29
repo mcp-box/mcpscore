@@ -169,10 +169,10 @@ a client that loads every tool upfront. It counts each tool's `name`,
 |---|---|
 | `tools` | Number of tools listed |
 | `model_visible_chars` | Characters in all the counted definitions |
-| `estimated_tokens` | `model_visible_chars` divided by 4. Real counts depend on the model |
+| `estimated_tokens` | A rough range, `low` to `high`, because [each model counts differently](/methodology#client-compatibility-limits-of-claude-and-chatgpt) |
 | `instructions_chars` | Characters in the server instructions, not included in the numbers above |
 | `complete` | `false` when some pages of `tools/list` could not be read, so the real size is larger |
-| `heaviest_tools[]` | Up to five tools, largest first: `name`, `estimated_tokens`, `description_chars`, `input_schema_chars` |
+| `heaviest_tools[]` | Up to five tools, largest first: `name`, `chars`, `estimated_tokens`, `description_chars`, `input_schema_chars` |
 
 The CLI prints one line for it. The
 [`client_catalog_size` and `client_tool_count`](/methodology#client-compatibility-limits-of-claude-and-chatgpt)
