@@ -85,7 +85,11 @@ def _report(auditor: MCPAuditor, caplog: pytest.LogCaptureFixture) -> tuple[dict
     [
         (1, False, "Tool list (not scored): 1 tool, 124 characters, roughly 29 to 48 tokens"),
         (2, False, "Tool list (not scored): 2 tools, 248 characters, roughly 58 to 95 tokens"),
-        (1, True, "Tool list (not scored): 1+ tools, at least 124 characters, roughly "),
+        (
+            1,
+            True,
+            "Tool list (not scored): 1+ tools, but only some pages were read: 124 characters, roughly 29 to 48 tokens",
+        ),
     ],
 )
 def test_report_and_cli_state_the_cost(caplog, count, incomplete, expected):

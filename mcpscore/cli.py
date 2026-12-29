@@ -1058,7 +1058,7 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             f"{cost['tools']:,}",
             "" if cost["complete"] else "+",
             "tool" if cost["tools"] == 1 and cost["complete"] else "tools",
-            "" if cost["complete"] else "at least ",
+            "" if cost["complete"] else "but only some pages were read: ",
             f"{cost['model_visible_chars']:,}",
             f"{cost['estimated_tokens']['low']:,}",
             f"{cost['estimated_tokens']['high']:,}",
