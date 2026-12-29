@@ -1077,4 +1077,4 @@ def test_no_rule_judges_a_field_an_unread_discover_left_out():
     auditor.audit_data.tools = []
     for rule in auditor.rules:
         if set(auditor._required_fields(rule)) & {"server_info", "capabilities", "instructions"}:
-            assert auditor._skip_reason(rule) is not None, rule.rule_id
+            assert auditor._skipped_for_unread_session_data(rule), rule.rule_id
