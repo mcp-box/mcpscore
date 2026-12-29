@@ -9,7 +9,6 @@ from urllib.parse import urlparse
 if TYPE_CHECKING:
     from mcp_types import InitializeResult, Prompt, Resource, ResourceTemplate, Tool
 
-    from .probes import ProbeResult
 
 from mcp import StdioServerParameters
 from pydantic import ValidationError
@@ -34,6 +33,7 @@ from .probes import (
     PROBE_TOOLS_INVALID_CURSOR,
     PROBE_UNAUTHENTICATED,
     ProbeOutcome,
+    ProbeResult,
     credential_refused,
     detect_era,
     has_modern_support,
@@ -84,7 +84,14 @@ def has_authorization_credential(headers: dict[str, str] | None) -> bool:
 
 
 SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo"
-"""Where 2026-07-28 puts serverInfo in a DiscoverResult (spec: `_meta`)."""
+"""Where 2026-07-28 puts serverInfo, on every result (schema: `ResultMetaObject`)."""
+
+
+def _meta_server_info(payload: dict) -> tuple[object, ...]:
+    """Return the serverInfo a modern result carries in ``_meta``, or nothing."""
+    meta = payload.get("_meta")
+    info = meta.get(SERVER_INFO_META_KEY) if isinstance(meta, dict) else None
+    return () if info is None else (info,)
 
 
 def _discover_server_info_candidates(payload: dict) -> tuple[object, ...]:
@@ -101,14 +108,8 @@ def _discover_server_info_candidates(payload: dict) -> tuple[object, ...]:
     the server did supply — and this fallback exists precisely to be
     tolerant of servers that have not moved the field yet.
     """
-    candidates: list[object] = []
-    meta = payload.get("_meta")
-    if isinstance(meta, dict) and meta.get(SERVER_INFO_META_KEY) is not None:
-        candidates.append(meta[SERVER_INFO_META_KEY])
     legacy = payload.get("serverInfo")
-    if legacy is not None:
-        candidates.append(legacy)
-    return tuple(candidates)
+    return _meta_server_info(payload) + (() if legacy is None else (legacy,))
 
 
 class MCPAuditor:
@@ -462,9 +463,7 @@ class MCPAuditor:
                 self.audit_data.protocol_version = max(versions)
             else:
                 self.audit_data.protocol_version = (DRAFT or LATEST).version
-            self.audit_data.server_info = self._first_parseable(
-                Implementation, _discover_server_info_candidates(payload)
-            )
+            server_info_candidates = _discover_server_info_candidates(payload)
             self.audit_data.capabilities = self._parse_payload_model(ServerCapabilities, payload.get("capabilities"))
             instructions = payload.get("instructions")
             self.audit_data.instructions = instructions if isinstance(instructions, str) else None
@@ -472,8 +471,14 @@ class MCPAuditor:
             # No discover payload, but the stateless gateway answered — the
             # server effectively speaks the probes' target version.
             self.audit_data.protocol_version = (DRAFT or LATEST).version
+            server_info_candidates = ()
+            self._note_unread_discover(discover)
 
         stateless = probes.get(PROBE_STATELESS_LIST)
+        # Every modern result may carry serverInfo in `_meta`, so tools/list supplies it when discover did not.
+        if stateless is not None and stateless.payload is not None:
+            server_info_candidates += _meta_server_info(stateless.payload)
+        self.audit_data.server_info = self._first_parseable(Implementation, server_info_candidates)
         if stateless is not None:
             # On this path the probe is the tools listing (resources and prompts are never
             # listed). Record the attempt on the server's answer, not on a usable one: a
@@ -482,6 +487,33 @@ class MCPAuditor:
                 self.audit_data.listings_attempted |= {"tools"}
             if stateless.payload is not None:
                 self.audit_data.tools = self._tools_from_stateless_payload(stateless.payload)
+
+    def _note_unread_discover(self, discover: ProbeResult | None) -> None:
+        """Record a ``server/discover`` that was refused for a credential or throttled.
+
+        What it would have said is unknown, so the rules that need it skip. A refusal also makes the audit partial;
+        a throttled one is already reported as throttled.
+        """
+        if discover is None:
+            return
+        status = discover.details.get("http_status")
+        gated = probe_gated(discover)
+        self.audit_data.discover_unread = gated or status in THROTTLED_STATUSES
+        if not gated:
+            return
+        gate = (
+            f"HTTP {status}"
+            if status in AUTH_GATED_STATUSES
+            else f"JSON-RPC error {discover.details.get('error_code')}"
+        )
+        self.audit_data.partial = True
+        self.audit_data.partial_reason = (
+            f"Server refused server/discover with the provided credentials ({gate}); its capabilities and "
+            "instructions were not scored — check that the credentials are valid."
+            if has_credential(self.headers)
+            else f"Server requires a credential for server/discover ({gate}); its capabilities and instructions "
+            "were not scored — pass a credential to audit them."
+        )
 
     def _record_stateless_tools_error(self, error: dict[str, Any]) -> None:
         """Record why the stateless tools catalog could not be read.
@@ -613,10 +645,11 @@ class MCPAuditor:
             logger.info("Could not parse %s from probe payload: invalid response", model.__name__)
             return None
 
-    def _skipped_for_partial(self, rule: BaseRule) -> bool:
-        """Whether a rule must be skipped in a partial audit that opened no server session.
+    def _skipped_for_unread_session_data(self, rule: BaseRule) -> bool:
+        """Whether a rule must be skipped because the audit opened no session and could not read what one supplies.
 
-        Such an audit never collected session data, so any rule whose every
+        That is a partial audit without a session, or an unread ``server/discover``. Such an audit never collected
+        session data, so any rule whose every
         ``@requires_*`` field went uncollected (all ``None``) cannot judge and
         must be skipped as insufficient-data — otherwise it would pass or fail
         the server on absent data (e.g. the error-response rules auto-pass on a
@@ -624,7 +657,9 @@ class MCPAuditor:
         have data to work with (e.g. TLS, which has the url) run normally, and
         full-data rules (auth-posture) gate themselves via skip_reason.
         """
-        if not self.audit_data.partial or self.audit_data.session_protocol_version is not None:
+        if self.audit_data.session_protocol_version is not None:
+            return False
+        if not (self.audit_data.partial or self.audit_data.discover_unread):
             return False
         names = self._required_fields(rule)
         if not names or "full_data" in names:
@@ -768,7 +803,7 @@ class MCPAuditor:
         """Return why *rule* must not run on this audit, or None when it should run."""
         if not rule.applies_to(self._applicability_version(rule)):
             return SKIP_REASON_NOT_APPLICABLE
-        if self._skipped_for_partial(rule) or self._evidence_spans_lifecycles(rule):
+        if self._skipped_for_unread_session_data(rule) or self._evidence_spans_lifecycles(rule):
             return SKIP_REASON_INSUFFICIENT_DATA
         skip_reason = rule.skip_reason(self.audit_data)
         # A rule the configuration turned off does not run. Checked last so

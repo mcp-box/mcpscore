@@ -7,7 +7,7 @@ from mcp_types import jsonrpc_message_adapter
 from pydantic import ValidationError
 import pytest
 
-from mcpscore import mcp_auditor
+from mcpscore import cli, mcp_auditor
 from mcpscore.enums import MCPTransportType
 from mcpscore.mcp_auditor import MCPAuditor
 from mcpscore.probes import (
@@ -928,3 +928,128 @@ async def test_a_modern_only_audit_reports_retries_cut_off_before_and_after_its_
     assert report is not None
     assert report["interrupted"] == 2
     assert report["statuses"] == [429, 503]
+
+
+SERVER_INFO_META = {"io.modelcontextprotocol/serverInfo": {"name": "listed", "version": "1.0.0"}}
+DISCOVER_RULES = {
+    "server_name_present",
+    "server_version_present",
+    "server_title_present",
+    "server_instructions_present",
+    "server_instructions_tool_references",
+    "server_websiteurl_present",
+    "server_icons_present",
+    "capability_tools_present",
+}
+
+
+def _open_tools_probe_results(outcome: ProbeOutcome, details: dict, meta: dict | None = None) -> dict[str, ProbeResult]:
+    """Return probes of a server that lists its tools and answers server/discover with *details*."""
+    results = _modern_probe_results()
+    results[PROBE_DISCOVER] = ProbeResult(PROBE_DISCOVER, outcome, details)
+    listing = results[PROBE_STATELESS_LIST]
+    results[PROBE_STATELESS_LIST] = ProbeResult(
+        PROBE_STATELESS_LIST,
+        listing.outcome,
+        listing.details,
+        payload={**TOOLS_PAYLOAD, **({"_meta": meta} if meta else {})},
+    )
+    return results
+
+
+async def _audit_open_tools(stub_probes, monkeypatch, results, headers=None) -> tuple[MCPAuditor, set[str], set[str]]:
+    monkeypatch.setattr(MCPAuditor, "_probe_tls_version", staticmethod(_fake_tls))
+    stub_probes(results)
+    auditor = MCPAuditor(headers=headers)
+    assert await auditor.audit_modern_only(URL) is True
+    failed = {result.rule_id for result in auditor.results if not result.passed}
+    skipped = {rule.rule_id for rule in auditor.skipped_rules if rule.reason == "insufficient-data"}
+    return auditor, failed, skipped
+
+
+@pytest.mark.parametrize(
+    ("details", "gate"),
+    [
+        ({"http_status": 401}, "HTTP 401"),
+        ({"http_status": 403}, "HTTP 403"),
+        ({"http_status": 200, "error_code": -32001, "credential_refusal": True}, "JSON-RPC error -32001"),
+    ],
+)
+async def test_refused_discover_with_open_tools_is_partial(stub_probes, monkeypatch, details, gate):
+    results = _open_tools_probe_results(ProbeOutcome.UNSUPPORTED, details)
+    auditor, failed, skipped = await _audit_open_tools(stub_probes, monkeypatch, results)
+
+    assert not failed & DISCOVER_RULES
+    assert skipped >= DISCOVER_RULES
+    report = auditor.get_audit_report()
+    assert report["partial"] is True
+    assert f"requires a credential for server/discover ({gate})" in report["partial_reason"]
+    assert report["readiness"]["counted_in_main"] is False
+    # The tools were observed, so their rules still run.
+    assert "client_tool_count" in {result.rule_id for result in auditor.results}
+
+
+async def test_refused_discover_names_a_rejected_credential(stub_probes, monkeypatch):
+    results = _open_tools_probe_results(ProbeOutcome.UNSUPPORTED, {"http_status": 401})
+    auditor, _, _ = await _audit_open_tools(stub_probes, monkeypatch, results, headers={"Authorization": "Bearer x"})
+    assert "with the provided credentials (HTTP 401)" in (auditor.audit_data.partial_reason or "")
+
+
+async def test_throttled_discover_skips_what_it_would_have_said(stub_probes, monkeypatch):
+    results = _open_tools_probe_results(ProbeOutcome.ERROR, {"http_status": 429})
+    auditor, failed, skipped = await _audit_open_tools(stub_probes, monkeypatch, results)
+
+    assert not failed & DISCOVER_RULES
+    assert skipped >= DISCOVER_RULES
+    report = auditor.get_audit_report()
+    assert report["partial"] is False
+    assert report["throttled"]["statuses"] == [429]
+
+
+async def test_server_info_comes_from_tools_list_when_discover_was_refused(stub_probes, monkeypatch):
+    results = _open_tools_probe_results(ProbeOutcome.UNSUPPORTED, {"http_status": 401}, SERVER_INFO_META)
+    auditor, failed, skipped = await _audit_open_tools(stub_probes, monkeypatch, results)
+
+    assert auditor.get_audit_report()["server_info"] == {"name": "listed", "version": "1.0.0"}
+    assert not {"server_name_present", "server_version_present"} & (failed | skipped)
+    assert "capability_tools_present" in skipped
+
+
+async def test_server_info_from_discover_wins_over_tools_list(stub_probes, monkeypatch):
+    results = _modern_probe_results()
+    listing = results[PROBE_STATELESS_LIST]
+    results[PROBE_STATELESS_LIST] = ProbeResult(
+        PROBE_STATELESS_LIST, listing.outcome, listing.details, payload={**TOOLS_PAYLOAD, "_meta": SERVER_INFO_META}
+    )
+    auditor, _, _ = await _audit_open_tools(stub_probes, monkeypatch, results)
+    assert auditor.audit_data.server_info is not None
+    assert auditor.audit_data.server_info.name == "modern-server"
+
+
+async def test_missing_discover_still_fails(stub_probes, monkeypatch):
+    results = _open_tools_probe_results(ProbeOutcome.UNSUPPORTED, {"http_status": 404})
+    auditor, failed, _ = await _audit_open_tools(stub_probes, monkeypatch, results)
+
+    assert failed >= {"server_name_present", "server_version_present", "capability_tools_present"}
+    assert auditor.audit_data.partial is False
+
+
+async def test_cross_tool_rule_does_not_judge_names_when_prompts_are_unknown(stub_probes, monkeypatch):
+    results = _open_tools_probe_results(ProbeOutcome.UNSUPPORTED, {"http_status": 401})
+    tool = {"name": "echo", "description": "Always call `weekly_report` first.", "inputSchema": {"type": "object"}}
+    listing = results[PROBE_STATELESS_LIST]
+    results[PROBE_STATELESS_LIST] = ProbeResult(
+        PROBE_STATELESS_LIST, listing.outcome, listing.details, payload={**TOOLS_PAYLOAD, "tools": [tool]}
+    )
+    _, failed, _ = await _audit_open_tools(stub_probes, monkeypatch, results)
+    assert "catalog_cross_tool_directives" not in failed
+
+
+async def test_cli_says_what_a_refused_discover_left_out(stub_probes, monkeypatch, caplog):
+    results = _open_tools_probe_results(ProbeOutcome.UNSUPPORTED, {"http_status": 401})
+    auditor, _, _ = await _audit_open_tools(stub_probes, monkeypatch, results)
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        cli.log_audit_outcome(auditor)
+    assert "The server's capabilities and instructions were not scored — not comparable" in caplog.text
+    assert "Only the auth, TLS" not in caplog.text

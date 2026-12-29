@@ -79,8 +79,10 @@ partial score and a full score are not comparable.
 Some servers open the session to anyone and ask for the credential later.
 When `tools/list` is refused, the audit is partial too: it scores what the
 session showed, but no tool. When only resources or prompts are refused, the
-audit stays full. Either way the refused checks are skipped, not failed, and
-one line names the listings:
+audit stays full. A server on the stateless lifecycle can also list its tools
+to anyone and refuse `server/discover`. That audit is partial: the tools are
+scored, but not the capabilities or instructions. In every case the refused
+checks are skipped, not failed. One line names the refused listings:
 
 ```text
 Gated listings (not scored): the server refused resources/list, resources/templates/list for a credential, so checks that need them were skipped.
@@ -247,7 +249,7 @@ If the secret is missing or expired, the run becomes a partial audit and
 |---|---|
 | `authenticated` | `true` when the audit sent a non-blank `Authorization` credential. |
 | `credential_challenge` | The refusal a server sends as a JSON-RPC error instead of a 401, or `null`. Not scored. |
-| `partial` | `true` when only the unauthenticated surface was scored, or when `tools/list` was refused for a credential. |
+| `partial` | `true` when only the unauthenticated surface was scored, or when `tools/list` or `server/discover` was refused for a credential. |
 | `listing_errors` | Listings that failed, by name. `credential_refusal: true` marks one refused for a credential. |
 | `partial_reason` | Why the audit is partial, in the same words as the terminal output. |
 

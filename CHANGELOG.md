@@ -28,6 +28,17 @@ a point to the maximum, and to the score when the server passes.
 - The MCP Python SDK is upgraded to `mcp` 2.4.1 (from 2.4.0). Scores are
   unchanged.
 
+### Fixed
+
+- **A refused `server/discover` no longer fails a server.** When a modern-only
+  server lists its tools to anyone but asks for a credential on
+  `server/discover`, checks on its capabilities and instructions are now
+  skipped, and the audit is partial. They used to fail, two of them CRITICAL.
+  The same checks are skipped when `server/discover` was rate-limited.
+- **The server's name and version are read from `tools/list`** when
+  `server/discover` does not give them. The 2026-07-28 revision puts them on
+  every response.
+
 ## [1.39.0] - 2026-12-26
 
 Smoke mode can now call your tools with arguments you write down, so tools

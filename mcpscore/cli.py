@@ -989,6 +989,8 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             "%s — not comparable to a full audit.",
             "No tool was scored"
             if spec.get("session_protocol_version") is not None
+            else "The server's capabilities and instructions were not scored"
+            if auditor.audit_data.discover_unread
             else "Only the auth, TLS, and transport surface was scored",
         )
         # The qualifier goes on the SAME line as the number. A partial audit of

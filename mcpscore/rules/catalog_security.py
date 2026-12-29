@@ -2816,6 +2816,9 @@ def _listed_names(audit_data: AuditData) -> frozenset[str] | None:
     """
     if audit_data.tools is None or any(listing in audit_data.incomplete_listings for listing in _LISTINGS):
         return None
+    # Without the capabilities nothing says whether there are prompts or resources to name.
+    if audit_data.discover_unread:
+        return None
     if any(getattr(audit_data, listing) is None and _declares(audit_data, cap) for listing, cap in _DECLARED_LISTINGS):
         return None
     # Tools recovered from the stateless lifecycle replaced a failed session listing: the session's own text may
