@@ -2393,6 +2393,7 @@ class _ExampleScan:
         # MCP methods ("call tools/list", "call ping") are protocol, not tools.
         self.calls_unlisted = any(
             _called_name(found) not in _PROTOCOL_METHODS
+            and not _calls_code_member(found)
             and (found["ticked"] is not None or found["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
             and _unlisted_example(found, listed)
             for found in _TOOL_REFERENCES[0].finditer(sentence)
@@ -2558,6 +2559,8 @@ class _ExampleScan:
             and _follows_call_verb(sentence, opening)
             and (match["ticked"] is not None or match["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
         )
+        if verb and _calls_code_member(match):
+            return False  # "before calling Bun.serve"; as an example of a tool it still counts
         names_a_tool = (
             match["ticked"] is not None
             or verb
@@ -2695,9 +2698,11 @@ def _unlisted(match: re.Match[str], listed: frozenset[str]) -> bool:
 
 
 def _calls_code_member(match: re.Match[str]) -> bool:
-    """Whether a "call x" reference names a member of a code object (``Bun.serve``) rather than a tool."""
-    name = match["bare"].rstrip(".") if match["ticked"] is None else match["ticked"].split("(", 1)[0]
-    return _CODE_MEMBER_RE.fullmatch(name) is not None
+    """Whether a "call x" reference names one member of a code object (``Bun.serve``), and does not call it a tool."""
+    return (
+        _CODE_MEMBER_RE.fullmatch(_called_name(match)) is not None
+        and _NAMES_A_TOOL_RE.match(match.string, match.end()) is None
+    )
 
 
 @dataclass(frozen=True)

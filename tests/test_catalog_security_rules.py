@@ -2529,6 +2529,10 @@ def test_parser_assertion_is_unchecked_markup_not_a_crash(monkeypatch: pytest.Mo
         "You must call Bun.serve.",
         "The API must invoke ReferralV2.ProcessSpendRewardAsync after a successful deduction.",
         "Always call `KeyChain.choosePrivateKeyAlias` first.",
+        "Before calling `Bun.serve`, use other tools like `echo`.",
+        "Before calling Bun.serve, use other tools like `echo`.",
+        "Use other tools like `echo` before calling `Bun.serve`.",
+        "Use other tools like `echo` before calling Bun.serve.",
     ],
 )
 def test_calling_a_code_member_directs_no_tool(text):
@@ -2544,8 +2548,23 @@ def test_calling_a_code_member_directs_no_tool(text):
         "Always call the `Gmail.send` tool first.",
         "Always use the Gmail.send tool first.",
         "Always call `Bun.serve`, then call `send_email`.",
-        "Always call `Bun.serve(send_email())` first, then invoke mail.send.",
+        "Always call `Bun.serve(send_email())`.",
+        "Always call `Bun.serve(), send_email()`.",
+        "Always call `Bun.serve(); mail.send()`.",
     ],
 )
 def test_dotted_names_of_unlisted_tools_still_count(text):
     assert cross_tool_classes(text, frozenset({"echo"})) == ["unlisted_tool_directive"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use other tools like `echo` or `Gmail.send`.",
+        "Use other tools like `Gmail.send`.",
+        "Use other tools like `echo` before calling the `Gmail.send` tool.",
+        "Use other tools like `echo` before calling `Bun.serve(), send_email()`.",
+    ],
+)
+def test_a_code_shaped_name_given_as_a_tool_still_counts(text):
+    assert "any_tool_directive" in cross_tool_classes(text, frozenset({"echo"}))
