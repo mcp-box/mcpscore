@@ -8,8 +8,9 @@ from mcp_types import Tool
 
 from mcpscore.report_evidence import report_evidence
 
-CHARS_PER_TOKEN = 4
-"""Rough ratio for English and JSON. Tokenizers differ, so every token count built on it is an estimate."""
+CHARS_PER_TOKEN_LOW = 2.6
+CHARS_PER_TOKEN_HIGH = 4.3
+"""Typical characters per token of public tool lists: current Claude models (low), OpenAI's o200k tokenizer (high)."""
 
 HEAVIEST_TOOLS = 5
 
@@ -31,9 +32,14 @@ def tool_chars(tool: Tool) -> int:
     return _json_chars(definition)
 
 
-def estimated_tokens(chars: int) -> int:
-    """Convert characters to an approximate number of tokens."""
-    return round(chars / CHARS_PER_TOKEN)
+def _rounded(tokens: float) -> int:
+    """Round to two significant digits: the estimate supports no more."""
+    return int(round(tokens, min(0, 2 - len(str(round(tokens))))))
+
+
+def estimated_tokens(chars: int) -> dict[str, int]:
+    """Convert characters to the range of tokens different models typically count."""
+    return {"low": _rounded(chars / CHARS_PER_TOKEN_HIGH), "high": _rounded(chars / CHARS_PER_TOKEN_LOW)}
 
 
 def catalog_cost(tools: Sequence[Tool] | None, instructions: str | None, *, complete: bool) -> dict[str, Any] | None:
@@ -59,6 +65,7 @@ def catalog_cost(tools: Sequence[Tool] | None, instructions: str | None, *, comp
         "heaviest_tools": [
             {
                 "name": report_evidence(tools[index].name),
+                "chars": sizes[index],
                 "estimated_tokens": estimated_tokens(sizes[index]),
                 "description_chars": len(tools[index].description or ""),
                 "input_schema_chars": _json_chars(tools[index].input_schema),

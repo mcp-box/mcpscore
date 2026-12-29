@@ -1053,15 +1053,17 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
     if cost:
         heaviest = cost["heaviest_tools"][0]
         logger.info(
-            "Tool list (not scored): %s%s %s, %sabout %s tokens in a client that loads all tools upfront · "
-            "heaviest: %s (about %s)",
+            "Tool list (not scored): %s%s %s, %s%s characters, roughly %s to %s tokens depending on the model, "
+            "in a client that loads all tools upfront · heaviest: %s (%s characters)",
             f"{cost['tools']:,}",
             "" if cost["complete"] else "+",
             "tool" if cost["tools"] == 1 and cost["complete"] else "tools",
             "" if cost["complete"] else "at least ",
-            f"{cost['estimated_tokens']:,}",
+            f"{cost['model_visible_chars']:,}",
+            f"{cost['estimated_tokens']['low']:,}",
+            f"{cost['estimated_tokens']['high']:,}",
             evidence_preview(heaviest["name"]),
-            f"{heaviest['estimated_tokens']:,}",
+            f"{heaviest['chars']:,}",
         )
     skills = report.get("skills")
     if skills:

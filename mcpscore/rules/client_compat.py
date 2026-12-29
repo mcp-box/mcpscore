@@ -12,7 +12,7 @@ from typing import Any
 from mcp_types import Tool
 
 from mcpscore.apps import pointer, tool_meta
-from mcpscore.catalog_cost import CHARS_PER_TOKEN, estimated_tokens, tool_chars
+from mcpscore.catalog_cost import estimated_tokens, tool_chars
 
 from .base import (
     SKIP_REASON_INSUFFICIENT_DATA,
@@ -41,8 +41,9 @@ MAX_TOOL_NAME_CHARS = 64
 MAX_TEXT_CHARS = 4096
 """Claude Code's limit for server instructions and for the description of a tool it loads upfront."""
 
-MAX_CATALOG_TOKENS = 10_000
-MAX_CATALOG_CHARS = MAX_CATALOG_TOKENS * CHARS_PER_TOKEN
+MAX_CATALOG_CHARS = 25_000
+"""About 10,000 tokens, the size Anthropic names, on current Claude models."""
+
 MAX_TOOLS = 20
 
 OPENAI_TEMPLATE_KEY = "openai/outputTemplate"
@@ -384,23 +385,24 @@ class ClientCatalogSizeRule(ClientCompatCatalogRule):
 
     @property
     def rule_name(self) -> str:
-        return f"Clients - Tool list within about {MAX_CATALOG_TOKENS:,} tokens"
+        return f"Clients - Tool list within {MAX_CATALOG_CHARS:,} characters"
 
     def _check_tools(self, tools: list[Tool]) -> RuleResult:
         sizes = [tool_chars(tool) for tool in tools]
         total = sum(sizes)
         passed = total <= MAX_CATALOG_CHARS
         heaviest = sorted(range(len(tools)), key=lambda index: -sizes[index])
-        size = f"about {estimated_tokens(total):,} tokens ({total:,} characters)"
+        tokens = estimated_tokens(total)
+        size = f"{total:,} characters, roughly {tokens['low']:,} to {tokens['high']:,} tokens depending on the model"
         return catalog_result(
             rule_name=self.rule_name,
             severity=self.severity,
             passed=passed,
             message=f"✅ The tool list takes {size}"
             if passed
-            else f"❌ The tool list takes {size} in a client that loads all tools upfront; "
+            else f"❌ The tool list takes {size}, in a client that loads all tools upfront; "
             f"the suggested maximum is {MAX_CATALOG_CHARS:,} characters",
-            details={"model_visible_chars": total, "estimated_tokens": estimated_tokens(total)},
+            details={"model_visible_chars": total, "estimated_tokens": tokens},
             suggested_fix=(
                 "Remove or merge tools agents rarely need, then shorten the heaviest descriptions and input schemas "
                 "(listed first here). Keep the details an agent needs to pick and call a tool."

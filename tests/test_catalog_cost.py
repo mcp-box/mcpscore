@@ -36,6 +36,14 @@ def test_non_ascii_text_counts_as_characters_not_escapes():
     assert tool_chars(tool(description="指南")) == tool_chars(tool(description="ab"))
 
 
+@pytest.mark.parametrize(
+    ("chars", "low", "high"),
+    [(0, 0, 0), (10, 2, 4), (430, 100, 170), (25_000, 5_800, 9_600), (1_000_000, 230_000, 380_000)],
+)
+def test_token_range_has_two_significant_digits(chars, low, high):
+    assert estimated_tokens(chars) == {"low": low, "high": high}
+
+
 def test_cost_lists_the_five_heaviest_tools_and_counts_instructions_apart():
     tools = [tool(f"t{n}", description="x" * 100 * n) for n in range(7)]
     cost = catalog_cost(tools, "Use t6 first.", complete=True)
@@ -47,6 +55,7 @@ def test_cost_lists_the_five_heaviest_tools_and_counts_instructions_apart():
     assert [item["name"] for item in cost["heaviest_tools"]] == ["t6", "t5", "t4", "t3", "t2"]
     assert cost["heaviest_tools"][0] == {
         "name": "t6",
+        "chars": tool_chars(tools[6]),
         "estimated_tokens": estimated_tokens(tool_chars(tools[6])),
         "description_chars": 600,
         "input_schema_chars": len(json.dumps(SCHEMA, separators=(",", ":"))),
@@ -74,9 +83,9 @@ def _report(auditor: MCPAuditor, caplog: pytest.LogCaptureFixture) -> tuple[dict
 @pytest.mark.parametrize(
     ("count", "incomplete", "expected"),
     [
-        (1, False, "Tool list (not scored): 1 tool, about "),
-        (2, False, "Tool list (not scored): 2 tools, about "),
-        (1, True, "Tool list (not scored): 1+ tools, at least about "),
+        (1, False, "Tool list (not scored): 1 tool, 124 characters, roughly 29 to 48 tokens"),
+        (2, False, "Tool list (not scored): 2 tools, 248 characters, roughly 58 to 95 tokens"),
+        (1, True, "Tool list (not scored): 1+ tools, at least 124 characters, roughly "),
     ],
 )
 def test_report_and_cli_state_the_cost(caplog, count, incomplete, expected):
