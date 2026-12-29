@@ -92,14 +92,14 @@ was fetched whole and came back empty. No single primitive is required.
 The main score always includes three categories. Readiness is the fourth:
 it has its own score, and it also counts in the main score on a full audit
 of a modern or dual-era server. Legacy servers and partial audits leave it
-out. The server audit has 165 rules today. The
+out. The server audit has 167 rules today. The
 [rules reference](/rules) lists each one with its weight and the spec
 revisions it applies to.
 
 | Category | Rules | What it covers |
 |---|---|---|
 | Protocol | 28 | Protocol version, server name, title and version, whether the server exposes anything, advertised capabilities, transport and its HTTP envelope, and the [Tasks extension](#tasks-servers-that-run-tools-as-tasks) |
-| Primitives | 89 | Tools, prompts, resources, resource templates, [skills](#skills-servers-that-publish-agent-skills) [MCP Apps](#mcp-apps-servers-that-deliver-interactive-uis) and [client compatibility](#client-compatibility-limits-of-claude-and-chatgpt): names, titles, descriptions, JSON Schema validity, URIs, MIME types, annotations, pagination, skill integrity, UI resources |
+| Primitives | 91 | Tools, prompts, resources, resource templates, [skills](#skills-servers-that-publish-agent-skills) [MCP Apps](#mcp-apps-servers-that-deliver-interactive-uis) and [client compatibility](#client-compatibility-limits-of-claude-and-chatgpt): names, titles, descriptions, JSON Schema validity, URIs, MIME types, annotations, pagination, skill integrity, UI resources |
 | Security & Auth | 26 | The server's security posture, detailed below |
 | Readiness | 22 | How ready the server is for the 2026-07-28 revision, [scored on its own axis](#the-readiness-score-separate-informative) and in the main score for modern and dual-era full audits |
 
@@ -220,9 +220,10 @@ skip these rules as `not-applicable`.
 
 A server can follow the MCP specification and still lose a tool or half its
 instructions in a client. These rules apply limits that Anthropic and OpenAI
-document for their own clients. They are vendor limits, not MCP
-requirements, so all but one are LOW recommendations. The exception is
-MEDIUM because the tool disappears from Claude Code.
+document for their own clients, and their advice on how many tools to give a
+model. They come from the vendors and are not MCP requirements, so all but
+one are LOW recommendations. The exception is MEDIUM because the tool
+disappears from Claude Code.
 
 | What is checked | Rules |
 |---|---|
@@ -231,6 +232,21 @@ MEDIUM because the tool disappears from Claude Code.
 | Tool descriptions and server instructions are 4,096 characters or fewer. Claude Code cuts longer instructions, and longer descriptions of tools it loads upfront. For tools it finds through tool search it keeps up to 16,384 characters, but searches only the first 4,096 ([Claude Code](https://code.claude.com/docs/en/mcp#tool-search-for-mcp-server-authors)) | `client_tool_descriptions_length`, `client_instructions_length` (LOW) |
 | A tool with behavior hints sets `readOnlyHint`, `destructiveHint` and `openWorldHint` explicitly ([OpenAI plugin guidelines](https://developers.openai.com/plugins/plugin-guidelines), 6.3). A tool with no hints is left to `tools_annotations_present` | `client_openai_hints_explicit` (LOW) |
 | A tool that sets ChatGPT's `_meta["openai/outputTemplate"]` also sets the standard `_meta.ui.resourceUri`, so other MCP Apps clients find its UI ([OpenAI plugin reference](https://developers.openai.com/plugins/reference)). The older `_meta["ui/resourceUri"]` counts too | `client_openai_template_only` (LOW) |
+| The tool list is 40,000 characters or fewer, about 10,000 tokens. Anthropic suggests loading tools on demand above that size ([tool search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool)) | `client_catalog_size` (LOW) |
+| The server lists 20 tools or fewer. OpenAI suggests fewer than 20 at the start of a turn, as "a soft suggestion" ([function calling](https://developers.openai.com/api/docs/guides/function-calling)) | `client_tool_count` (LOW) |
+
+The last two rules apply advice written for people who build agents. Nothing
+breaks above either number, and a client that loads tools on demand, as Claude
+Code does by default, doesn't load the whole list upfront. A long list costs
+the most in clients that send every tool with each request.
+
+The size counts what a model is given: each tool's `name`, `description` and
+`inputSchema`, as compact JSON. `outputSchema`, `annotations` and `_meta` are
+left out, so adding them never costs you this check. Tokens are estimated as
+characters divided by 4. Real counts depend on the model, and are higher for
+languages such as Chinese and Japanese. The
+[State of MCP 2026](https://mcpscore.dev/blog/state-of-mcp-2026) report counted
+whole tool definitions, so its sizes are larger.
 
 If your users don't use one of these clients, turn its rules off in
 [`mcpscore.toml`](/configure-rules).

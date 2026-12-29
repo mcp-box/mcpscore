@@ -119,6 +119,7 @@ change bumps `schema_version`.
 | `spec` | object | `negotiated_version`, `session_protocol_version`, `latest_version`, `readiness_target`, `era`, `catalog_versions` |
 | `readiness` | object | `score`, `max_score`, `counted_in_main`, `results[]`, plus the coverage counts `assessed`, `skipped`, `total` |
 | `skills` | object or null | Facts about a server's skills that are not scored. `null` unless the server declares the Skills extension. See [skills facts](#skills-facts) |
+| `catalog_cost` | object or null | The size of the tool list as a model sees it. Not scored. `null` when no tool was listed. See [tool list size](#tool-list-size) |
 | `enterprise_managed_auth` | object or null | Whether the authorization server advertises enterprise-managed authorization. Not scored. `null` when no authorization server metadata was found. See [enterprise-managed authorization facts](#enterprise-managed-authorization-facts) |
 | `credential_challenge` | object or null | The credential refusal an anonymous request got as a JSON-RPC error instead of HTTP 401/403. Not scored. `null` otherwise. See [credential challenge facts](#credential-challenge-facts) |
 | `smoke` | object | Present only when the run used `--smoke`. See [smoke results](#smoke-results) |
@@ -157,6 +158,25 @@ scoring it:
 | `skills_with_allowed_tools`, `skills_with_scripts` | Skills that request pre-approved tools, or bundle files under `scripts/` |
 | `skills[]` | Up to 32 of those skills: `uri`, `allowed_tools` (`null` when it is not a string), `scripts` (up to 20), `scripts_total` |
 | `openai_import` | OpenAI imports at most `skills_imported_at_most` skills and `scan_archive_limit_bytes` of archives per scan. `listed_bytes` sums the listed sizes. `fits` is `true` when the whole catalog would be imported even uncompressed, each skill within OpenAI's per-skill limits, and `false` when too many skills or a skill over its limits rule it out. It is `null` otherwise: the listing or a skill's sizes are incomplete, or only compression could bring the archives under the limit |
+
+### Tool list size
+
+`catalog_cost` estimates how much of a model's context the tool list takes in
+a client that loads every tool upfront. It counts each tool's `name`,
+`description` and `inputSchema` as compact JSON:
+
+| Field | Meaning |
+|---|---|
+| `tools` | Number of tools listed |
+| `model_visible_chars` | Characters in all the counted definitions |
+| `estimated_tokens` | `model_visible_chars` divided by 4. Real counts depend on the model |
+| `instructions_chars` | Characters in the server instructions, not included in the numbers above |
+| `complete` | `false` when some pages of `tools/list` could not be read, so the real size is larger |
+| `heaviest_tools[]` | Up to five tools, largest first: `name`, `estimated_tokens`, `description_chars`, `input_schema_chars` |
+
+The CLI prints one line for it. The
+[`client_catalog_size` and `client_tool_count`](/methodology#client-compatibility-limits-of-claude-and-chatgpt)
+rules judge the same list and are scored.
 
 ### Enterprise-managed authorization facts
 

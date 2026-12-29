@@ -1049,6 +1049,20 @@ def log_audit_outcome(auditor: MCPAuditor) -> None:
             spec["readiness_target"],
         )
     log_gated_listings(report.get("listing_errors", {}), spec.get("catalog_versions", {}))
+    cost = report.get("catalog_cost")
+    if cost:
+        heaviest = cost["heaviest_tools"][0]
+        logger.info(
+            "Tool list (not scored): %s%s %s, %sabout %s tokens in a client that loads all tools upfront · "
+            "heaviest: %s (about %s)",
+            f"{cost['tools']:,}",
+            "" if cost["complete"] else "+",
+            "tool" if cost["tools"] == 1 and cost["complete"] else "tools",
+            "" if cost["complete"] else "at least ",
+            f"{cost['estimated_tokens']:,}",
+            evidence_preview(heaviest["name"]),
+            f"{heaviest['estimated_tokens']:,}",
+        )
     skills = report.get("skills")
     if skills:
         openai = skills["openai_import"]

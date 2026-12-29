@@ -15,6 +15,7 @@ from mcp import StdioServerParameters
 from pydantic import ValidationError
 
 from .apps import collect_apps, pointer_targets
+from .catalog_cost import catalog_cost
 from .config import SKIP_REASON_DISABLED_BY_CONFIG, RuleConfig
 from .credential_challenge import challenge_summary, has_credential, redact_tree
 from .diagnostics import entity_label, nesting_exceeds, validation_diagnostics
@@ -1277,6 +1278,12 @@ class MCPAuditor:
             "package": self._package_report(),
             # Facts about a server's skills that the score leaves out; None when it declares no skills.
             "skills": report_evidence(skills_report(self.audit_data.skills)) if self.audit_data.skills else None,
+            # Size of the tool list as a model sees it; None when no tool was listed.
+            "catalog_cost": catalog_cost(
+                self.audit_data.tools,
+                self.audit_data.instructions,
+                complete="tools" not in self.audit_data.incomplete_listings,
+            ),
             "enterprise_managed_auth": self._enterprise_managed_auth_report(),
             "credential_challenge": self._credential_challenge_report(),
             "summary": self.get_audit_summary(),

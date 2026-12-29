@@ -6,6 +6,7 @@ from typing import Any
 from mcp_types import ServerCapabilities, Tool
 import pytest
 
+from mcpscore.catalog_cost import tool_chars
 from mcpscore.mcp_auditor import MCPAuditor
 from mcpscore.rules import CLIENT_COMPAT_GROUP
 from mcpscore.rules.base import SKIP_REASON_INSUFFICIENT_DATA, SKIP_REASON_NOT_APPLICABLE, AuditData, RuleSeverity
@@ -18,7 +19,9 @@ DESCRIPTIONS = "client_tool_descriptions_length"
 INSTRUCTIONS = "client_instructions_length"
 HINTS = "client_openai_hints_explicit"
 TEMPLATE = "client_openai_template_only"
-TOOL_RULES = [NAMES, TOOL_NAMES, DESCRIPTIONS, HINTS, TEMPLATE]
+SIZE = "client_catalog_size"
+COUNT = "client_tool_count"
+TOOL_RULES = [NAMES, TOOL_NAMES, DESCRIPTIONS, HINTS, TEMPLATE, SIZE, COUNT]
 ALL_HINTS = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
 URI = "ui://server/app.html"
 
@@ -41,7 +44,7 @@ def judge(rule_id: str, audit_data: AuditData):
 def test_group_ids_and_severities():
     assert {rule_id: rule.severity for rule_id, rule in RULES.items()} == {
         NAMES: RuleSeverity.MEDIUM,
-        **dict.fromkeys([TOOL_NAMES, DESCRIPTIONS, INSTRUCTIONS, HINTS, TEMPLATE], RuleSeverity.LOW),
+        **dict.fromkeys([TOOL_NAMES, DESCRIPTIONS, INSTRUCTIONS, HINTS, TEMPLATE, SIZE, COUNT], RuleSeverity.LOW),
     }
     assert all("https://" in (rule.basis or "") for rule in RULES.values())
 
@@ -160,6 +163,31 @@ def test_description_rule_skips_tools_without_descriptions():
     assert RULES[DESCRIPTIONS].skip_reason(data(tool())) == SKIP_REASON_NOT_APPLICABLE
 
 
+def sized(chars: int) -> Tool:
+    """Build a tool whose model-visible definition is exactly *chars* characters."""
+    return tool(description="x" * (chars - tool_chars(tool(description=""))))
+
+
+@pytest.mark.parametrize(("extra", "passed"), [(0, True), (1, False)])
+def test_catalog_size_limit_is_the_total(extra, passed):
+    result = judge(SIZE, data(sized(15_000), sized(25_000 + extra)))
+    assert result.passed is passed
+    assert result.details["model_visible_chars"] == 40_000 + extra
+    assert result.details["estimated_tokens"] == 10_000
+
+
+def test_catalog_size_lists_the_heaviest_tool_first():
+    result = judge(SIZE, data(sized(10_000), sized(30_000), sized(20_000)))
+    assert [issue["entity_index"] for issue in result.details["issues"]] == [1, 2, 0]
+
+
+@pytest.mark.parametrize(("count", "passed"), [(1, True), (20, True), (21, False)])
+def test_tool_count_limit(count, passed):
+    result = judge(COUNT, data(*[tool(f"t{n}") for n in range(count)]))
+    assert result.passed is passed
+    assert result.details["tools_total"] == count
+
+
 def test_evidence_is_bounded():
     result = judge(NAMES, data(tool(properties={f"bad {n}": {} for n in range(30)})))
     assert (len(result.details["issues"]), result.details["issues_total"]) == (20, 30)
@@ -174,6 +202,8 @@ def failure_cases() -> list[tuple[str, AuditData, str, str]]:
         (INSTRUCTIONS, data(instructions="x" * 4097), "/instructions", "4096 characters or fewer"),
         (HINTS, data(tool(annotations={"readOnlyHint": True})), "/annotations/destructiveHint", "openWorldHint"),
         (TEMPLATE, data(tool(_meta={"openai/outputTemplate": URI})), "/_meta/ui/resourceUri", "_meta.ui.resourceUri"),
+        (SIZE, data(sized(40_001)), "", "Remove or merge tools"),
+        (COUNT, data(*[tool(f"t{n}") for n in range(21)]), "/tools", "Merge tools that serve one task"),
     ]
 
 
