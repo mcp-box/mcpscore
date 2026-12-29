@@ -83,6 +83,9 @@ def has_authorization_credential(headers: dict[str, str] | None) -> bool:
     return any(name.lower() == "authorization" and value.strip() for name, value in (headers or {}).items())
 
 
+DISCOVER_FIELDS = frozenset({"server_info", "capabilities", "instructions"})
+"""AuditData fields that ``server/discover`` supplies when there is no session."""
+
 SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo"
 """Where 2026-07-28 puts serverInfo, on every result (schema: `ResultMetaObject`)."""
 
@@ -664,7 +667,11 @@ class MCPAuditor:
         names = self._required_fields(rule)
         if not names or "full_data" in names:
             return False
-        return all(getattr(self.audit_data, name, None) is None for name in names)
+        missing = {name for name in names if getattr(self.audit_data, name, None) is None}
+        # A field that server/discover would have supplied is unknown, whatever else the rule could read.
+        if self.audit_data.discover_unread and missing & DISCOVER_FIELDS:
+            return True
+        return len(missing) == len(set(names))
 
     @staticmethod
     def _required_fields(rule: BaseRule) -> tuple[str, ...]:

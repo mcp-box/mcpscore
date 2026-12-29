@@ -1053,3 +1053,28 @@ async def test_cli_says_what_a_refused_discover_left_out(stub_probes, monkeypatc
         cli.log_audit_outcome(auditor)
     assert "The server's capabilities and instructions were not scored — not comparable" in caplog.text
     assert "Only the auth, TLS" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"), [(ProbeOutcome.UNSUPPORTED, 401), (ProbeOutcome.ERROR, 429)], ids=["refused", "throttled"]
+)
+async def test_rules_mixing_tools_and_unread_capabilities_skip(stub_probes, monkeypatch, outcome, status):
+    """A rule that has the tools but not the capabilities it compares them with has nothing to judge."""
+    results = _open_tools_probe_results(outcome, {"http_status": status})
+    tool = {**TOOLS_PAYLOAD["tools"][0], "execution": {"taskSupport": "optional"}}
+    listing = results[PROBE_STATELESS_LIST]
+    results[PROBE_STATELESS_LIST] = ProbeResult(
+        PROBE_STATELESS_LIST, listing.outcome, listing.details, payload={**TOOLS_PAYLOAD, "tools": [tool]}
+    )
+    _, failed, skipped = await _audit_open_tools(stub_probes, monkeypatch, results)
+    assert "tools_execution_consistent" not in failed
+    assert "tools_execution_consistent" in skipped
+
+
+def test_no_rule_judges_a_field_an_unread_discover_left_out():
+    auditor = MCPAuditor()
+    auditor.audit_data.discover_unread = True
+    auditor.audit_data.tools = []
+    for rule in auditor.rules:
+        if set(auditor._required_fields(rule)) & {"server_info", "capabilities", "instructions"}:
+            assert auditor._skip_reason(rule) is not None, rule.rule_id
