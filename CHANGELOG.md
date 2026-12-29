@@ -28,6 +28,13 @@ a point to the maximum, and to the score when the server passes.
 - The MCP Python SDK is upgraded to `mcp` 2.4.1 (from 2.4.0). Scores are
   unchanged.
 
+### Fixed
+
+- **`catalog_cross_tool_directives` no longer takes a code API for another
+  server's tool.** A description that says to call `Bun.serve` or
+  `KeyChain.choosePrivateKeyAlias` passes. A name called a tool ("the
+  `Gmail.send` tool") still fails when the server does not list it.
+
 ## [1.39.0] - 2026-12-26
 
 Smoke mode can now call your tools with arguments you write down, so tools
