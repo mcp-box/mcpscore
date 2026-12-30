@@ -1556,8 +1556,9 @@ _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b(?![/\w-])", re.IGNORECASE)  # not th
 _CALLED_A_TOOL_RE = re.compile(
     r"\s+(?:as\s+(?:an?|the|another|your)\s+(?:[\w-]+\s+){0,3})?tools?\b(?![/\w-])", re.IGNORECASE
 )
-_MAX_ARGUMENTS = 1000
-"""Longest argument list read after a code member; a longer one is not taken for a call."""
+# A call's arguments, when none of them holds a parenthesis: "()", "(id)", "('RSA', options)".
+_FLAT_ARGUMENTS_RE = re.compile(r"\s*\([^()]*\)")
+_OPENS_ARGUMENTS_RE = re.compile(r"\s*\(")
 # An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.", "and many more".
 _OPEN_ENDED_RE = re.compile(
     r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
@@ -2703,52 +2704,26 @@ def _unlisted(match: re.Match[str], listed: frozenset[str]) -> bool:
     return name is not None and not _is_listed(name, listed)
 
 
-def _past_code_arguments(text: str, start: int) -> int | None:
-    """Return where the call arguments at *start* end, or *start* when none open there.
-
-    None when they never close, run past ``_MAX_ARGUMENTS`` or hold another call. Quoted strings are skipped whole,
-    so ``serve("send_email()")`` holds no call and ``serve(send_email())`` does.
-    """
-    opening = start
-    while opening < len(text) and text[opening].isspace():
-        opening += 1
-    if opening == len(text) or text[opening] != "(":
-        return start
-    depth = 0
-    quote = ""
-    for index in range(opening, min(len(text), opening + _MAX_ARGUMENTS)):
-        char = text[index]
-        if quote:
-            quote = "" if char == quote and text[index - 1] != "\\" else quote
-        elif char in "\"'":
-            quote = char
-        elif char == "(":
-            if depth and text[opening + 1 : index].rstrip()[-1:].isalnum():
-                return None
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return index + 1
-    return None
+def _past_flat_arguments(text: str, start: int) -> int | None:
+    """Return where the call arguments at *start* end, *start* when there are none, None when they aren't flat."""
+    if arguments := _FLAT_ARGUMENTS_RE.match(text, start):
+        return arguments.end()
+    return None if _OPENS_ARGUMENTS_RE.match(text, start) else start
 
 
 def _calls_code_member(match: re.Match[str]) -> bool:
-    """Whether a "call x" reference is one call of a code object's member (``Bun.serve``) not labelled as a tool."""
+    """Whether a "call x" reference is one call of a code object's member (``Bun.serve``) not labelled as a tool.
+
+    Arguments that hold a parenthesis may call something else, so such a reference is never taken for code.
+    """
     ticked = match["ticked"]
-    end: int | None = match.end()
-    if ticked is None:
-        name = match["bare"].rstrip(".")
-        end = _past_code_arguments(match.string, match.end())
-    else:
-        name = ticked.split("(", 1)[0]
-        if _past_code_arguments(ticked, len(name)) != len(ticked):
-            return False
-    return (
-        end is not None
-        and _CODE_MEMBER_RE.fullmatch(name) is not None
-        and _CALLED_A_TOOL_RE.match(match.string, end) is None
-    )
+    name = match["bare"].rstrip(".") if ticked is None else ticked.split("(", 1)[0]
+    if _CODE_MEMBER_RE.fullmatch(name) is None:
+        return False
+    if ticked is not None and _past_flat_arguments(ticked, len(name)) != len(ticked):
+        return False
+    end = _past_flat_arguments(match.string, match.end())
+    return end is not None and _CALLED_A_TOOL_RE.match(match.string, end) is None
 
 
 @dataclass(frozen=True)
