@@ -1579,7 +1579,9 @@ _CALL_OPEN_RE = re.compile(
 # "overloads (but not `pick`)" is prose.
 _MAY_MEAN_A_TOOL_RE = re.compile(
     r"(?:\A|(?<=[\w`]))(?:\(|\s+\(\s*(?:\)|[\"']|[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*\)|[^\s(),]+\s*[(=]))"
-    r"|(?<!\bthis )\btool\b|\A[^,;]*\btools\b",
+    r"|(?<!\bthis )\btool\b|\A[^,;]*\btools\b|(?<!\bother )\btools\b"
+    # "or mail.send", "and `send_email`": a second name that isn't a code member itself.
+    r"|(?:\b(?:and|or|then)|[,&])\s+(?-i:`[a-z]|[a-z]\w*[._]\w)",
     re.IGNORECASE,
 )
 _CODE_CONTEXT_CHARS = 1000
@@ -2713,7 +2715,7 @@ def _calls_code_member(match: re.Match[str]) -> bool:
     """Whether a "call x" reference plainly calls a member of a code object (``Bun.serve``); in doubt it does not."""
     ticked = match["ticked"]
     name = match["bare"].rstrip(".") if ticked is None else ticked.split("(", 1)[0]
-    if _CODE_MEMBER_RE.fullmatch(name) is None:
+    if _CODE_MEMBER_RE.fullmatch(name) is None or name.casefold().endswith(("tool", "tools")):
         return False
     end = match.end()
     if ticked is None:
