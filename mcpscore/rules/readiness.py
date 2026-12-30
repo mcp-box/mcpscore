@@ -724,10 +724,12 @@ class ErrorCodeMigrationReadinessRule(ProbeBackedReadinessRule):
     probe_id = PROBE_MISSING_RESOURCE
 
     def skip_reason(self, audit_data: AuditData) -> str | None:
-        """Skip when the server declares no resources capability."""
+        """Skip when the server declares no resources capability, or its declaration was not read."""
         if reason := super().skip_reason(audit_data):
             return reason
         capabilities = audit_data.capabilities
+        if capabilities is None and audit_data.discover_unread:
+            return SKIP_REASON_INSUFFICIENT_DATA
         if capabilities is not None and getattr(capabilities, "resources", None) is None:
             return SKIP_REASON_NOT_APPLICABLE
         return None
