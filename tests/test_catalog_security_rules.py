@@ -2590,6 +2590,8 @@ def test_calling_a_code_member_directs_no_tool(text):
         "For the external tool, always call Gmail.send first.",
         "When using the Gmail tool, you must call Gmail.send first.",
         "Always call `Gmail.sendTool` first.",
+        "Always call Bun.serve or Gmail.sendTool first.",
+        "Always call `Bun.serve`, `Gmail.sendTool`.",
         "Always call Gmail.send, one of the external tools.",
         "Always call Bun.serve() or mail.send (id).",
         "Always call Bun.serve() or mail.send ('a b').",

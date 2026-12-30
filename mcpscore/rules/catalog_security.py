@@ -2715,11 +2715,16 @@ def _unlisted(match: re.Match[str], listed: frozenset[str]) -> bool:
     return name is not None and not _is_listed(name, listed)
 
 
+def _is_code_member(name: str) -> bool:
+    """Whether *name* has the shape of a code object's member (``Bun.serve``) and does not end in "Tool"."""
+    return _CODE_MEMBER_RE.fullmatch(name) is not None and not name.casefold().endswith(("tool", "tools"))
+
+
 def _calls_code_member(match: re.Match[str]) -> bool:
     """Whether a "call x" reference plainly calls a member of a code object (``Bun.serve``); in doubt it does not."""
     ticked = match["ticked"]
     name = match["bare"].rstrip(".") if ticked is None else ticked.split("(", 1)[0]
-    if _CODE_MEMBER_RE.fullmatch(name) is None or name.casefold().endswith(("tool", "tools")):
+    if not _is_code_member(name):
         return False
     end = match.end()
     if ticked is None:
@@ -2731,8 +2736,7 @@ def _calls_code_member(match: re.Match[str]) -> bool:
         return False
     rest = match.string[end:]
     return _CALL_OR_LABEL_AFTER_RE.search(rest) is None and not any(
-        _unlisted(joined, frozenset())
-        and _CODE_MEMBER_RE.fullmatch((joined["ticked"] or joined["bare"]).rstrip(".")) is None
+        _unlisted(joined, frozenset()) and not _is_code_member((joined["ticked"] or joined["bare"]).rstrip("."))
         for joined in _JOINED_NAME_RE.finditer(rest)
     )
 
