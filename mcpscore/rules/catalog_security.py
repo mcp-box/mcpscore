@@ -1574,18 +1574,22 @@ _CALL_OPEN_RE = re.compile(
     r"\(|\s+\((?=\s*(?:[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*)?\)|\s*[^\s(),]+\s*\("
     r"|(?:[^()=\"'`\u201c\u2018]|(?<=\w)')*(?:[=\"`\u201c\u2018]|(?<!\w)')[^()]*\))"
 )
-# After a code member, text that leaves open whether a tool is meant: more arguments, another call, a tool label.
-# After a space, parentheses are a call when they are empty, list names, or open with a quote, "x =" or a nested call;
-# "overloads (but not `pick`)" is prose.
-_MAY_MEAN_A_TOOL_RE = re.compile(
+# Around a code member, text that leaves open whether a tool is meant. A tool label anywhere in the sentence:
+_TOOL_LABEL_RE = re.compile(r"(?<!\bthis )\btool\b|(?<!\bother )\btools\b", re.IGNORECASE)
+# After it, more arguments, another call or a label in the same clause. After a space, parentheses are a call when they
+# are empty, list names, or open with a quote, "x =" or a nested call; "overloads (but not `pick`)" is prose.
+_CALL_OR_LABEL_AFTER_RE = re.compile(
     r"(?:\A|(?<=[\w`]))(?:\(|\s+\(\s*(?:\)|[\"']|[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*\)|[^\s(),]+\s*[(=]))"
-    r"|(?<!\bthis )\btool\b|\A[^,;]*\btools\b|(?<!\bother )\btools\b"
-    # "or mail.send", "and `send_email`": a second name that isn't a code member itself.
-    r"|(?:\b(?:and|or|then)|[,&])\s+(?-i:`[a-z]|[a-z]\w*[._]\w)",
+    r"|\A[^,;]*\btools\b",
     re.IGNORECASE,
 )
-_CODE_CONTEXT_CHARS = 1000
-"""Longest rest of a sentence searched for ``_MAY_MEAN_A_TOOL_RE``; with more text a code member counts as a tool."""
+# A second name joined to it: "or mail.send", ",`send_email`", "and then run send_email". One after its own "call" is
+# judged by itself.
+_JOINED_NAME_RE = re.compile(
+    rf"(?:\b(?i:and|or|then)\s+|[,&/+]\s*)(?i:(?:and|or|then|use|run|the)\s+){{0,4}}(?:{_TOOL_NAME})"
+)
+_MAX_CODE_SENTENCE = 1000
+"""Longest sentence judged around a code member; in a longer one the member counts as a tool."""
 # A plain word right after one of these verbs (optionally "the") names the tool being called: "then call delete".
 _CALL_VERBS = frozenset({"call", "calling", "invoke", "invoking"})
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
@@ -2723,9 +2727,14 @@ def _calls_code_member(match: re.Match[str]) -> bool:
             end = arguments.end()
     elif ticked != name and _WORD_ARGUMENTS_RE.fullmatch(ticked, len(name)) is None:
         return False
-    if len(match.string) - end > _CODE_CONTEXT_CHARS:
+    if len(match.string) > _MAX_CODE_SENTENCE or _TOOL_LABEL_RE.search(match.string):
         return False
-    return _MAY_MEAN_A_TOOL_RE.search(match.string[end:]) is None
+    rest = match.string[end:]
+    return _CALL_OR_LABEL_AFTER_RE.search(rest) is None and not any(
+        _unlisted(joined, frozenset())
+        and _CODE_MEMBER_RE.fullmatch((joined["ticked"] or joined["bare"]).rstrip(".")) is None
+        for joined in _JOINED_NAME_RE.finditer(rest)
+    )
 
 
 @dataclass(frozen=True)
