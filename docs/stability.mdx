@@ -105,7 +105,7 @@ change bumps `schema_version`.
 | `transport` | string or null | `stdio`, `streamable-http`, or `sse`. `null` for a package audit |
 | `score`, `max_score` | int | Points earned and available on the main axis |
 | `authenticated` | bool | An `Authorization` credential was sent. Never the credential itself |
-| `partial` | bool | Only the observable surface of an auth-gated server was scored: no session was opened, or the session refused `tools/list` for a credential |
+| `partial` | bool | Only the observable surface of an auth-gated server was scored: no session was opened, the session refused `tools/list` for a credential, or a modern-only server refused `server/discover` for one |
 | `partial_reason` | string or null | Why the audit was partial |
 | `throttled` | object or null | What the server's rate limiting left unobserved: `probes` (count), `listings` (catalog names), `calls` (count of skills and MCP Apps calls after the listings), `interrupted` (count of requests a deadline cut off while they waited to retry, or retried, a throttled answer) and `statuses` (HTTP statuses). `null` when nothing was. The score covers only what was observed |
 | `incomplete_listings` | array | Catalogs whose paginated listing could not be fully collected |

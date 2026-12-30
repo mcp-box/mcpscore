@@ -2727,12 +2727,16 @@ class _IndirectClauses:
         return bisect_left(self.breaks, position) == bisect_left(self.breaks, self.whethers[index])
 
 
-def cross_tool_classes(text: str, listed: frozenset[str] | None = None, *, markup: bool = True) -> list[str]:
+def cross_tool_classes(
+    text: str, listed: frozenset[str] | None = None, *, markup: bool = True, judge_unlisted: bool = True
+) -> list[str]:
     """Return the cross-tool directive classes in *text*.
 
     ``any_tool_directive``: a directive about any or other tools or servers. ``unlisted_tool_directive``: a
     directive naming a tool that is not in *listed* (the names the server lists); with *listed* None
     the catalog is unknown and only the first class is judged. *listed* holds :func:`_name_key` forms.
+    With *judge_unlisted* False, *listed* may miss names: it still exempts the server's own tools, but no name
+    counts as unlisted.
     A phrase in double quotes or named as an attempt (``attempts to call x``) is a mention, not a directive.
     HTML tags are markup: the visible text is judged with them blanked, and each attribute value or comment is
     judged as plain text of its own (*markup* False: no code spans or tags), since the model reads it too.
@@ -2747,7 +2751,7 @@ def cross_tool_classes(text: str, listed: frozenset[str] | None = None, *, marku
         # Markup inside a prose quote is part of a quoted example, like the rest of the quote.
         if not quoted.contains(tag[0], tag[1] - 1):
             for inner in _markup_texts(original, tag):
-                found.extend(cross_tool_classes(inner, listed, markup=False))
+                found.extend(cross_tool_classes(inner, listed, markup=False, judge_unlisted=judge_unlisted))
     for offset, sentence in _sentences(text, quoted, code, blocks):
         # A cue counts only outside quotes and inline code: its last character is checked, since an opener may start
         # with punctuation.
@@ -2779,7 +2783,7 @@ def cross_tool_classes(text: str, listed: frozenset[str] | None = None, *, marku
             for match in _ANY_TOOL_RE.finditer(sentence)
         ):
             found.append("any_tool_directive")
-        if listed is not None:
+        if listed is not None and judge_unlisted:
             # One name can match both patterns ("call send_email tool"); it counts once.
             names = {
                 match.span("ticked" if match["ticked"] is not None else "bare")
@@ -2870,4 +2874,6 @@ class CatalogCrossToolDirectivesRule(CatalogSecurityRule):
     def text_matcher(self, audit_data: AuditData) -> Callable[[str], list[str]]:
         """Judge each string against the names this server lists."""
         listed = _listed_names(audit_data)
-        return lambda text: cross_tool_classes(text, listed)
+        # Without the capabilities nothing says whether the server also has prompts or resources to name.
+        judge_unlisted = not audit_data.discover_unread
+        return lambda text: cross_tool_classes(text, listed, judge_unlisted=judge_unlisted)

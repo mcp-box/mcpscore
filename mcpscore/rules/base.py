@@ -170,10 +170,17 @@ class AuditData:
     """MCP Apps UI resource reads; None unless a tool points at a ``ui://`` resource and a session ran."""
 
     # Partial audit: no server session was available (e.g. an auth-gated
-    # server), or the session refused tools/list for a credential. Rules that
+    # server), the session refused tools/list for a credential, or a modern-only
+    # server refused server/discover for one. Rules that
     # need what was hidden skip as insufficient-data. False for a full audit.
     partial: bool = False
     partial_reason: str | None = None
+
+    discover_unread: bool = False
+    """``server/discover`` was refused for a credential or throttled, with no session to supply the same data.
+
+    The server's capabilities and instructions are then unknown, not absent.
+    """
 
     # Which listings the auditor actually attempted. `tools=None` alone is
     # ambiguous (failed vs never tried), and declared-vs-served rules must skip what
