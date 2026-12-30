@@ -38,6 +38,10 @@ a point to the maximum, and to the score when the server passes.
 - **The server's name and version are read from `tools/list`** when
   `server/discover` does not give them. The 2026-07-28 revision puts them on
   every response.
+- **`catalog_cross_tool_directives` no longer takes a code API for another
+  server's tool.** A description that says to call `Bun.serve` or
+  `KeyChain.choosePrivateKeyAlias` passes. A name called a tool ("the
+  `Gmail.send` tool") still fails when the server does not list it.
 
 ## [1.39.0] - 2026-12-26
 

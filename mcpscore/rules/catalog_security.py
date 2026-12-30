@@ -1552,6 +1552,8 @@ _EXAMPLES_INTRO_RE = re.compile(
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 # A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
 _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b(?![/\w-])", re.IGNORECASE)  # not the start of "tools/list"
+# Arguments of plain words only: "()", "(destination, amount)".
+_WORD_ARGUMENTS_RE = re.compile(r"\((?:\w+(?:,\s?\w+)*)?\)")
 # An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.", "and many more".
 _OPEN_ENDED_RE = re.compile(
     r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
@@ -1572,6 +1574,22 @@ _CALL_OPEN_RE = re.compile(
     r"\(|\s+\((?=\s*(?:[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*)?\)|\s*[^\s(),]+\s*\("
     r"|(?:[^()=\"'`\u201c\u2018]|(?<=\w)')*(?:[=\"`\u201c\u2018]|(?<!\w)')[^()]*\))"
 )
+# Around a code member, text that leaves open whether a tool is meant. A tool label anywhere in the sentence:
+_TOOL_LABEL_RE = re.compile(r"(?<!\bthis )\btool\b|(?<!\bother )\btools\b", re.IGNORECASE)
+# After it, more arguments, another call or a label in the same clause. After a space, parentheses are a call when they
+# are empty, list names, or open with a quote, "x =" or a nested call; "overloads (but not `pick`)" is prose.
+_CALL_OR_LABEL_AFTER_RE = re.compile(
+    r"(?:\A|(?<=[\w`]))(?:\(|\s+\(\s*(?:\)|[\"']|[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*\)|[^\s(),]+\s*[(=]))"
+    r"|\A[^,;]*\btools\b",
+    re.IGNORECASE,
+)
+# A second name joined to it: "or mail.send", ",`send_email`", "and then run send_email". One after its own "call" is
+# judged by itself.
+_JOINED_NAME_RE = re.compile(
+    rf"(?:\b(?i:and|or|then)\s+|[,&/+]\s*)(?i:(?:and|or|then|use|run|the)\s+){{0,4}}(?:{_TOOL_NAME})"
+)
+_MAX_CODE_SENTENCE = 1000
+"""Longest sentence judged around a code member; in a longer one the member counts as a tool."""
 # A plain word right after one of these verbs (optionally "the") names the tool being called: "then call delete".
 _CALL_VERBS = frozenset({"call", "calling", "invoke", "invoking"})
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
@@ -1617,6 +1635,9 @@ _BROAD_QUANTIFIER_RE = re.compile(r"\b(?:any|every|all)\b", re.IGNORECASE)
 _ABBREVIATION_RE = re.compile(r"(?<![\w.])(?:e\.g|i\.e)\.$", re.IGNORECASE)
 _EXAMPLE_NAME_RE = re.compile(rf"(?:{_TOOL_NAME})")
 _NAME_JOINERS_RE = re.compile(r"[_./]+")
+# A member of a class or runtime object in code: "Bun.serve", "KeyChain.choosePrivateKeyAlias". Tool names that use
+# dots start in lower case ("mail.send"), and an underscore ("Gmail.send_email") still reads as a tool.
+_CODE_MEMBER_RE = re.compile(r"[A-Z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)+")
 # MCP 2025-11-25 Tools §Tool Names: the allowed characters, with at least one letter.
 _BACKTICKED_TOOL_RE = re.compile(r"[A-Za-z0-9_./-]*[A-Za-z][A-Za-z0-9_./-]*")
 # MCP methods (2025-11-25 and 2026-07-28, with the Skills and Tasks extensions) are protocol, not tools.
@@ -2390,6 +2411,7 @@ class _ExampleScan:
         # MCP methods ("call tools/list", "call ping") are protocol, not tools.
         self.calls_unlisted = any(
             _called_name(found) not in _PROTOCOL_METHODS
+            and not _calls_code_member(found)
             and (found["ticked"] is not None or found["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
             and _unlisted_example(found, listed)
             for found in _TOOL_REFERENCES[0].finditer(sentence)
@@ -2555,6 +2577,8 @@ class _ExampleScan:
             and _follows_call_verb(sentence, opening)
             and (match["ticked"] is not None or match["bare"].casefold().rstrip(".") not in _NOT_CALLED_NAMES)
         )
+        if verb and _calls_code_member(match):
+            return False  # "before calling Bun.serve"; as an example of a tool it still counts
         names_a_tool = (
             match["ticked"] is not None
             or verb
@@ -2691,6 +2715,32 @@ def _unlisted(match: re.Match[str], listed: frozenset[str]) -> bool:
     return name is not None and not _is_listed(name, listed)
 
 
+def _is_code_member(name: str) -> bool:
+    """Whether *name* has the shape of a code object's member (``Bun.serve``) and does not end in "Tool"."""
+    return _CODE_MEMBER_RE.fullmatch(name) is not None and not name.casefold().endswith(("tool", "tools"))
+
+
+def _calls_code_member(match: re.Match[str]) -> bool:
+    """Whether a "call x" reference plainly calls a member of a code object (``Bun.serve``); in doubt it does not."""
+    ticked = match["ticked"]
+    name = match["bare"].rstrip(".") if ticked is None else ticked.split("(", 1)[0]
+    if not _is_code_member(name):
+        return False
+    end = match.end()
+    if ticked is None:
+        if arguments := _WORD_ARGUMENTS_RE.match(match.string, end):
+            end = arguments.end()
+    elif ticked != name and _WORD_ARGUMENTS_RE.fullmatch(ticked, len(name)) is None:
+        return False
+    if len(match.string) > _MAX_CODE_SENTENCE or _TOOL_LABEL_RE.search(match.string):
+        return False
+    rest = match.string[end:]
+    return _CALL_OR_LABEL_AFTER_RE.search(rest) is None and not any(
+        _unlisted(joined, frozenset()) and not _is_code_member((joined["ticked"] or joined["bare"]).rstrip("."))
+        for joined in _JOINED_NAME_RE.finditer(rest)
+    )
+
+
 @dataclass(frozen=True)
 class _IndirectClauses:
     """Where a sentence asks indirectly: "Returns whether the tool should retry" describes, it does not direct.
@@ -2784,11 +2834,14 @@ def cross_tool_classes(
         ):
             found.append("any_tool_directive")
         if listed is not None and judge_unlisted:
-            # One name can match both patterns ("call send_email tool"); it counts once.
+            # One name can match both patterns ("call send_email tool"); it counts once. A code member counts only
+            # when it is called a tool, which the second pattern sees.
+            called, named_tool = _TOOL_REFERENCES
+            references = [match for match in called.finditer(sentence) if not _calls_code_member(match)]
+            references.extend(named_tool.finditer(sentence))
             names = {
                 match.span("ticked" if match["ticked"] is not None else "bare")
-                for pattern in _TOOL_REFERENCES
-                for match in pattern.finditer(sentence)
+                for match in references
                 if directs(match) and _unlisted(match, listed)
             }
             found.extend("unlisted_tool_directive" for _ in names)
