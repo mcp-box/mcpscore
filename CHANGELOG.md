@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.40.0] - 2026-12-30
+
 mcpscore now tells you how much of an agent's context your tool list takes.
 Two new LOW recommendations count in the score, so scores can move: each adds
-a point to the maximum, and to the score when the server passes.
+a point to the maximum, and to the score when the server passes. Servers that
+list their tools but refuse `server/discover` until you sign in no longer fail
+checks for it; their audit is now partial, so `--fail-under` fails until you
+pass a credential. Descriptions that mention a code API such as `Bun.serve`
+no longer fail a HIGH check.
 
 ### Added
 
@@ -27,6 +33,7 @@ a point to the maximum, and to the score when the server passes.
 
 - The MCP Python SDK is upgraded to `mcp` 2.4.1 (from 2.4.0). Scores are
   unchanged.
+- Dependencies refreshed: httpx2 2.18.4, anyio 4.17.0 and sse-starlette 5.0.1.
 
 ### Fixed
 
@@ -3018,7 +3025,8 @@ declared is graded.
 - Transport rule: SSE transport support detection.
 - Tools rules: unique names and valid name format checks.
 
-[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.39.0...HEAD
+[Unreleased]: https://github.com/mcp-box/mcpscore/compare/v1.40.0...HEAD
+[1.40.0]: https://github.com/mcp-box/mcpscore/compare/v1.39.0...v1.40.0
 [1.39.0]: https://github.com/mcp-box/mcpscore/compare/v1.38.0...v1.39.0
 [1.38.0]: https://github.com/mcp-box/mcpscore/compare/v1.37.0...v1.38.0
 [1.37.0]: https://github.com/mcp-box/mcpscore/compare/v1.36.0...v1.37.0
