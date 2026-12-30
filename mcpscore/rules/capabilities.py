@@ -136,12 +136,15 @@ class CapabilityDeclarationRule(BaseRule):
         return RuleSeverity.CRITICAL
 
     def skip_reason(self, audit_data: AuditData) -> str | None:
-        """Skip when this feature's listing was never attempted, or its first page was unread, throttled or gated.
+        """Skip when the declaration or the listing was not observed.
+
+        That is a ``server/discover`` refused or throttled, a listing never attempted, or one whose first page was
+        unread, throttled or gated.
 
         Silence is not evidence, and neither is an answer that was not read, a refusal for want of capacity, or one
         for want of a credential.
         """
-        if self.feature not in audit_data.listings_attempted:
+        if self.feature not in audit_data.listings_attempted or audit_data.discover_unread:
             return SKIP_REASON_INSUFFICIENT_DATA
         error = audit_data.listing_errors.get(self.feature, {})
         unobserved = (

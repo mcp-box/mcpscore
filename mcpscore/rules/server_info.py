@@ -388,7 +388,8 @@ class ServerInstructionsToolReferencesRule(BaseRule):
     def skip_reason(self, audit_data: AuditData) -> str | None:
         """Skip without tool references in the instructions, or without a complete tool list."""
         instructions = audit_data.instructions
-        if instructions is None and audit_data.partial and audit_data.session_protocol_version is None:
+        unread = audit_data.partial or audit_data.discover_unread
+        if instructions is None and unread and audit_data.session_protocol_version is None:
             return SKIP_REASON_INSUFFICIENT_DATA
         if not instructions or not instructions.strip():
             return SKIP_REASON_NOT_APPLICABLE

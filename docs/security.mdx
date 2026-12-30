@@ -233,8 +233,9 @@ replay an injected instruction.
     lifecycle as the text (without a session, the stateless tools page must
     say `resultType: "complete"`). MCP method names such as `resources/read`
     and `ping` are protocol, not tools, and pass.
-  - All five skip a partial audit as `insufficient-data`, because a server
-    behind a login shows no catalog without credentials.
+  - All five skip a partial audit that collected no server text as
+    `insufficient-data`, because a server behind a login shows no catalog
+    without credentials.
   - `skills_hidden_unicode`, `skills_no_embedded_secrets` and
     `skills_prompt_injection_phrasing` run the same checks on a server's
     [skills](/methodology#skills-servers-that-publish-agent-skills): every

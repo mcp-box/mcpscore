@@ -8,6 +8,7 @@ import pytest
 
 from mcpscore import MCPAuditor, RuleConfig, RuleSeverity
 from mcpscore.cli import build_parser, config_qualifier, fail_under_exit_code, load_rule_config, log_audit_outcome
+from mcpscore.rules.base import AuditData
 from mcpscore.rules.retired import RETIRED_RULES
 
 KNOWN = "server_icons_present"
@@ -179,7 +180,7 @@ def test_final_score_line_carries_the_qualifier(caplog: pytest.LogCaptureFixture
 
 
 def test_partial_score_line_carries_the_qualifier(caplog: pytest.LogCaptureFixture):
-    auditor = MagicMock(spec=MCPAuditor)
+    auditor = MagicMock(spec=MCPAuditor, audit_data=AuditData())
     auditor.get_audit_report = MagicMock(
         return_value=report(
             partial=True,

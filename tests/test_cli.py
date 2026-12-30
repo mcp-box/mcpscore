@@ -44,6 +44,7 @@ from mcpscore.cli import (
 )
 from mcpscore.enums import ConnectionErrorReason
 from mcpscore.packages import PackageCoordinate, PackageMetadata, PackageOutcome
+from mcpscore.rules.base import AuditData
 from mcpscore.smoke import CHECK_UNKNOWN_TOOL, SmokeCheckResult, SmokeReport, SmokeVerdict
 
 if TYPE_CHECKING:
@@ -1730,7 +1731,7 @@ class TestPartialAuditOutcomeLine:
     """
 
     def _outcome_lines(self, caplog: LogCaptureFixture, **overrides) -> list[str]:
-        auditor = MagicMock(spec=MCPAuditor)
+        auditor = MagicMock(spec=MCPAuditor, audit_data=AuditData())
         auditor.get_audit_report = MagicMock(return_value=_report_payload(**overrides))
         with caplog.at_level(logging.INFO, logger="mcpscore.cli"):
             log_audit_outcome(auditor)

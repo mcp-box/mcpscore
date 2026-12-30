@@ -30,6 +30,14 @@ a point to the maximum, and to the score when the server passes.
 
 ### Fixed
 
+- **A refused `server/discover` no longer fails a server.** When a modern-only
+  server lists its tools to anyone but asks for a credential on
+  `server/discover`, checks on its capabilities and instructions are now
+  skipped, and the audit is partial. They used to fail, two of them CRITICAL.
+  The same checks are skipped when `server/discover` was rate-limited.
+- **The server's name and version are read from `tools/list`** when
+  `server/discover` does not give them. The 2026-07-28 revision puts them on
+  every response.
 - **`catalog_cross_tool_directives` no longer takes a code API for another
   server's tool.** A description that says to call `Bun.serve` or
   `KeyChain.choosePrivateKeyAlias` passes. A name called a tool ("the
