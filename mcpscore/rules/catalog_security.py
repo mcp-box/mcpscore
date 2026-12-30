@@ -1552,6 +1552,8 @@ _EXAMPLES_INTRO_RE = re.compile(
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 # A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
 _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b(?![/\w-])", re.IGNORECASE)  # not the start of "tools/list"
+# The same label past a call's arguments ("Gmail.send(id) tool"), or arguments that hold a call of their own.
+_TOOL_LABEL_OR_NESTED_CALL_RE = re.compile(r"(?:\s*\([^()]*\))?\s+tools?\b(?![/\w-])|\s*\([^()]*\(", re.IGNORECASE)
 # An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.", "and many more".
 _OPEN_ENDED_RE = re.compile(
     r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
@@ -2701,7 +2703,7 @@ def _calls_code_member(match: re.Match[str]) -> bool:
     """Whether a "call x" reference names one member of a code object (``Bun.serve``), and does not call it a tool."""
     return (
         _CODE_MEMBER_RE.fullmatch(_called_name(match)) is not None
-        and _NAMES_A_TOOL_RE.match(match.string, match.end()) is None
+        and _TOOL_LABEL_OR_NESTED_CALL_RE.match(match.string, match.end()) is None
     )
 
 
