@@ -224,7 +224,8 @@ replay an injected instruction.
     or `.`, or camelCase, or a `/` path with such a segment
     (`mail/send_email`, not "read/write"),
     after `call` or `invoke` or before the word `tool`. A call to a member of
-    a capitalized code object, such as `Bun.serve`, is code, not a tool. Names of the
+    a capitalized code object, such as `Bun.serve`, is code, not a tool, unless the
+    rest of the sentence mentions a tool or makes another call. Names of the
     server's own tools, prompts and resources pass, also behind a client
     namespace such as `mcp__notes__search` or `notes.search`, and so do
     plain-word mentions such as "pairs well with the GitHub server" and

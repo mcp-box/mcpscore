@@ -1552,13 +1552,12 @@ _EXAMPLES_INTRO_RE = re.compile(
 _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\u2019]*\)")
 # A plain word still names a tool when called, followed by "tool" or quoted: "delete()", "the delete tool", "delete".
 _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b(?![/\w-])", re.IGNORECASE)  # not the start of "tools/list"
-# A label after a called name: "Gmail.send tool", "Gmail.send as a tool", "Gmail.send as an external MCP tool".
-_CALLED_A_TOOL_RE = re.compile(
-    r"\s+(?:as\s+(?:an?|the|another|your)\s+(?:[\w-]+\s+){0,3})?tools?\b(?![/\w-])", re.IGNORECASE
-)
-# A call's arguments, when none of them holds a parenthesis: "()", "(id)", "('RSA', options)".
-_FLAT_ARGUMENTS_RE = re.compile(r"\s*\([^()]*\)")
-_OPENS_ARGUMENTS_RE = re.compile(r"\s*\(")
+# Arguments of plain words only: "()", "(destination, amount)".
+_WORD_ARGUMENTS_RE = re.compile(r"\((?:\w+(?:,\s?\w+)*)?\)")
+# After a code member, text that leaves open whether a tool is meant: more arguments, another call, a tool label.
+_MAY_MEAN_A_TOOL_RE = re.compile(r"\A\(|[\w`]\(|(?<!\bthis )\btool\b|\A[^,;]*\btools\b", re.IGNORECASE)
+_CODE_CONTEXT_CHARS = 300
+"""How much of the sentence after a code member is searched for ``_MAY_MEAN_A_TOOL_RE``."""
 # An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.", "and many more".
 _OPEN_ENDED_RE = re.compile(
     r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
@@ -2704,26 +2703,19 @@ def _unlisted(match: re.Match[str], listed: frozenset[str]) -> bool:
     return name is not None and not _is_listed(name, listed)
 
 
-def _past_flat_arguments(text: str, start: int) -> int | None:
-    """Return where the call arguments at *start* end, *start* when there are none, None when they aren't flat."""
-    if arguments := _FLAT_ARGUMENTS_RE.match(text, start):
-        return arguments.end()
-    return None if _OPENS_ARGUMENTS_RE.match(text, start) else start
-
-
 def _calls_code_member(match: re.Match[str]) -> bool:
-    """Whether a "call x" reference is one call of a code object's member (``Bun.serve``) not labelled as a tool.
-
-    Arguments that hold a parenthesis may call something else, so such a reference is never taken for code.
-    """
+    """Whether a "call x" reference plainly calls a member of a code object (``Bun.serve``); in doubt it does not."""
     ticked = match["ticked"]
     name = match["bare"].rstrip(".") if ticked is None else ticked.split("(", 1)[0]
     if _CODE_MEMBER_RE.fullmatch(name) is None:
         return False
-    if ticked is not None and _past_flat_arguments(ticked, len(name)) != len(ticked):
+    end = match.end()
+    if ticked is None:
+        if arguments := _WORD_ARGUMENTS_RE.match(match.string, end):
+            end = arguments.end()
+    elif ticked != name and _WORD_ARGUMENTS_RE.fullmatch(ticked, len(name)) is None:
         return False
-    end = _past_flat_arguments(match.string, match.end())
-    return end is not None and _CALLED_A_TOOL_RE.match(match.string, end) is None
+    return _MAY_MEAN_A_TOOL_RE.search(match.string[end : end + _CODE_CONTEXT_CHARS]) is None
 
 
 @dataclass(frozen=True)
