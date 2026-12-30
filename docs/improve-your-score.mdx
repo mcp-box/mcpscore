@@ -79,7 +79,7 @@ mcpscore http://127.0.0.1:8765/mcp
 ❌ Number of undocumented tool output properties: 1. This is an optional quality recommendation. ...
 ❌ tools/list returned a page for an invalid cursor instead of JSON-RPC -32602.
 ...
-Audit finished. Final score: 146/179
+Audit finished. Final score: 148/181
 ```
 
 Every failed rule prints a `Fix:` line under it. The four steps below turn
@@ -116,7 +116,7 @@ Restart the server and audit it again:
 ✅ serverInfo.websiteUrl is present (URL not fetched or validated).
 ✅ Server declares 1 icon(s) with an https:// or data: src prefix (content not checked).
 ...
-Audit finished. Final score: 155/180
+Audit finished. Final score: 157/182
 ```
 
 Nine points. The maximum grows by 1, because the length of `instructions` is
@@ -165,7 +165,7 @@ def search_notes(
 ✅ Every annotated tool sets the three behavior hints ChatGPT requires.
 ✅ All statically reachable tool outputs are documented.
 ...
-Audit finished. Final score: 164/183
+Audit finished. Final score: 166/185
 ```
 
 The maximum grows by 3: three rules that judge annotations apply only once a
@@ -239,7 +239,7 @@ The audit agrees, for both headers:
 ✅ Streamable HTTP rejects an invalid foreign Origin with HTTP 403.
 ✅ The local server refuses a request whose Host header names a foreign host.
 ...
-Audit finished. Final score: 169/183
+Audit finished. Final score: 171/185
 ```
 
 `allowed_hosts` is what refuses the foreign `Host`: a request whose `Host`
@@ -313,10 +313,10 @@ mcp = MCPServer(
 ✅ resources/templates/list rejects invalid pagination cursors with JSON-RPC -32602.
 ✅ prompts/list rejects invalid pagination cursors with JSON-RPC -32602.
 ...
-Audit finished. Final score: 173/183
+Audit finished. Final score: 175/185
 ```
 
-That's it. Four changes took the server from 146/179 to 173/183. If your
+That's it. Four changes took the server from 148/181 to 175/185. If your
 server does paginate, validate the cursor where you decode it and raise the
 same error when decoding fails.
 
