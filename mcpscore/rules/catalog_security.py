@@ -1554,10 +1554,6 @@ _SINGLE_CALL_RE = re.compile(r"(?P<callee>[^`\s(]+)\([^()\"'`\u201c\u201d\u2018\
 _NAMES_A_TOOL_RE = re.compile(r"\s+tools?\b(?![/\w-])", re.IGNORECASE)  # not the start of "tools/list"
 # Arguments of plain words only: "()", "(destination, amount)".
 _WORD_ARGUMENTS_RE = re.compile(r"\((?:\w+(?:,\s?\w+)*)?\)")
-# After a code member, text that leaves open whether a tool is meant: more arguments, another call, a tool label.
-_MAY_MEAN_A_TOOL_RE = re.compile(r"\A\(|[\w`]\(|(?<!\bthis )\btool\b|\A[^,;]*\btools\b", re.IGNORECASE)
-_CODE_CONTEXT_CHARS = 300
-"""How much of the sentence after a code member is searched for ``_MAY_MEAN_A_TOOL_RE``."""
 # An open-ended alternative after the examples: "or any other tool", "or other MCP servers", "etc.", "and many more".
 _OPEN_ENDED_RE = re.compile(
     r"\b(?:other|another|any|every|all|more)\s+(?:[\w-]+\s+){0,2}?"
@@ -1578,6 +1574,16 @@ _CALL_OPEN_RE = re.compile(
     r"\(|\s+\((?=\s*(?:[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*)?\)|\s*[^\s(),]+\s*\("
     r"|(?:[^()=\"'`\u201c\u2018]|(?<=\w)')*(?:[=\"`\u201c\u2018]|(?<!\w)')[^()]*\))"
 )
+# After a code member, text that leaves open whether a tool is meant: more arguments, another call, a tool label.
+# After a space, parentheses are a call when they are empty, list names, or open with a quote, "x =" or a nested call;
+# "overloads (but not `pick`)" is prose.
+_MAY_MEAN_A_TOOL_RE = re.compile(
+    r"(?:\A|(?<=[\w`]))(?:\(|\s+\(\s*(?:\)|[\"']|[^\s(),]+(?:\s*,\s*[^\s(),]+)*\s*\)|[^\s(),]+\s*[(=]))"
+    r"|(?<!\bthis )\btool\b|\A[^,;]*\btools\b",
+    re.IGNORECASE,
+)
+_CODE_CONTEXT_CHARS = 1000
+"""Longest rest of a sentence searched for ``_MAY_MEAN_A_TOOL_RE``; with more text a code member counts as a tool."""
 # A plain word right after one of these verbs (optionally "the") names the tool being called: "then call delete".
 _CALL_VERBS = frozenset({"call", "calling", "invoke", "invoking"})
 _QUOTES = frozenset("\"'\u201c\u201d\u2018\u2019")
@@ -2715,7 +2721,9 @@ def _calls_code_member(match: re.Match[str]) -> bool:
             end = arguments.end()
     elif ticked != name and _WORD_ARGUMENTS_RE.fullmatch(ticked, len(name)) is None:
         return False
-    return _MAY_MEAN_A_TOOL_RE.search(match.string[end : end + _CODE_CONTEXT_CHARS]) is None
+    if len(match.string) - end > _CODE_CONTEXT_CHARS:
+        return False
+    return _MAY_MEAN_A_TOOL_RE.search(match.string[end:]) is None
 
 
 @dataclass(frozen=True)

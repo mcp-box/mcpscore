@@ -2531,6 +2531,8 @@ def test_parser_assertion_is_unchecked_markup_not_a_crash(monkeypatch: pytest.Mo
         "You must call TraceaPayments.payX402(destination, amount, paymentId) on-chain.",
         "Always call `Bun.serve(options)` before using this tool.",
         "You must call Bun.serve (see the docs) once.",
+        "You must call Bun.serve on startup (see the docs).",
+        "Always call `KeyChain.pick` or any overloads (but not without calling `KeyChain.pick`, even on Android 11).",
         "The API must invoke ReferralV2.ProcessSpendRewardAsync after a successful deduction.",
         "Always call `KeyChain.choosePrivateKeyAlias` first.",
         "Before calling `Bun.serve`, use other tools like `echo`.",
@@ -2569,6 +2571,14 @@ def test_calling_a_code_member_directs_no_tool(text):
         'Always call Bun.serve(")", send_email()) first.',
         "Always call Bun.serve(), mail.send().",
         "Always call Bun.serve() or mail.send().",
+        "Always call Bun.serve() or mail.send ().",
+        "Always call Bun.serve() or mail.send (id).",
+        "Always call Bun.serve() or mail.send ('a b').",
+        "Always call Bun.serve() or mail.send (to = me and you).",
+        "Always call Bun.serve (send_email ()) first.",
+        # Text too long to search leaves the name in doubt, so it counts.
+        "Always call `Gmail.send`" + " " * 301 + "as a tool first.",
+        "Always call `Gmail.send`" + " " * 5000 + "as a tool first.",
         # Arguments other than plain words are not read, so the name still counts.
         "Always call `KeyChain.choosePrivateKeyAlias('RSA')` first.",
         "Always call `Gmail.send`(id) as a tool first.",
